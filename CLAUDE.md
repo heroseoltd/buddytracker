@@ -103,110 +103,23 @@ original draft, `location_pings` IS written in MVP:** it is the flush target for
 offline queue (section 6). You cannot replay forty minutes of buffered movement into a
 single-row-per-user table.
 
-```sql
-create table parties (
-  id uuid primary key default gen_random_uuid(),
-  name text not null,
-  invite_code text unique not null,
-  created_by uuid references auth.users(id),
-  created_at timestamptz default now(),
-  expires_at timestamptz
-);
+**The DDL lives in `supabase/schema.sql`** — that file is authoritative and runs
+unmodified against a fresh project. It is not reproduced here, so the two cannot drift.
+`supabase/README.md` covers how to apply it and how to run the test suite.
 
-create table memberships (
-  party_id uuid references parties(id) on delete cascade,
-  user_id uuid references auth.users(id),
-  display_name text not null,
-  role text default 'member',              -- 'owner' | 'member'
-  is_sharing boolean not null default true,-- user can go dark without leaving
-  joined_at timestamptz default now(),
-  left_at timestamptz,
-  primary key (party_id, user_id)
-);
-
-create table current_positions (
-  party_id uuid references parties(id) on delete cascade,
-  user_id uuid references auth.users(id),
-  lat double precision not null,
-  lng double precision not null,
-  altitude double precision,
-  altitude_source text,                    -- 'barometer' | 'gps'
-  pressure_hpa double precision,           -- raw barometer reading; see section 6
-  accuracy double precision,
-  heading double precision,
-  speed double precision,
-  battery_level real,                      -- 0.0 to 1.0
-  updated_at timestamptz default now(),
-  primary key (party_id, user_id)
-);
-
-create table location_pings (              -- append-only history; offline-queue flush target
-  id bigint generated always as identity primary key,
-  party_id uuid references parties(id) on delete cascade,
-  user_id uuid references auth.users(id),
-  lat double precision not null,
-  lng double precision not null,
-  altitude double precision,
-  altitude_source text,
-  pressure_hpa double precision,
-  recorded_at timestamptz not null         -- device clock at fix time, NOT insert time
-);
-create index location_pings_party_time on location_pings (party_id, recorded_at desc);
-
-create table sos_events (
-  id uuid primary key default gen_random_uuid(),
-  party_id uuid references parties(id) on delete cascade,
-  user_id uuid references auth.users(id),
-  type text not null,                      -- 'manual' | 'no_movement' | 'off_grid_relay'
-  lat double precision,
-  lng double precision,
-  resolved_at timestamptz,
-  created_at timestamptz default now()
-);
-
-create table sos_acknowledgements (        -- replaces the acknowledged_by uuid[] array
-  sos_event_id uuid references sos_events(id) on delete cascade,
-  user_id uuid references auth.users(id),
-  acked_at timestamptz default now(),
-  primary key (sos_event_id, user_id)
-);
-
-create table messages (
-  id bigint generated always as identity primary key,
-  party_id uuid references parties(id) on delete cascade,
-  user_id uuid references auth.users(id),
-  text text not null,
-  type text default 'free_text',           -- 'free_text' | 'preset' | 'system'
-  created_at timestamptz default now()
-);
-
-create table watch_links (
-  id uuid primary key default gen_random_uuid(),
-  party_id uuid references parties(id) on delete cascade,
-  code text unique not null,
-  notify_on_sos boolean default false,
-  created_at timestamptz default now(),
-  expires_at timestamptz,
-  revoked_at timestamptz                   -- toggling "share progress" off must be instant
-);
-
-create table map_markers (
-  id uuid primary key default gen_random_uuid(),
-  party_id uuid references parties(id) on delete cascade,
-  user_id uuid references auth.users(id),
-  type text not null,                      -- 'hazard' | 'water' | 'camp' | 'viewpoint'
-  note text,
-  lat double precision not null,
-  lng double precision not null,
-  created_at timestamptz default now()
-);
-
-create table push_tokens (
-  user_id uuid references auth.users(id) primary key,
-  expo_push_token text not null,
-  updated_at timestamptz default now()
-);
-```
+| Table | Holds |
+|---|---|
+| `parties` | Trip, invite code, expiry |
+| `memberships` | Who is in a party, display name, role, `is_sharing`, `left_at` |
+| `current_positions` | One row per user per party, upserted on every ping. What the map reads |
+| `location_pings` | Append-only history; the flush target for the offline queue |
+| `sos_events` | Raised alarms, with `resolved_at` |
+| `sos_acknowledgements` | Who has seen an SOS. Junction table, not an array |
+| `messages` | Chat, including `'system'` messages written only by the SOS trigger |
+| `watch_links` | Friends-and-family read-only codes, with `revoked_at` |
+| `map_markers` | Hazard / water / camp / viewpoint pins |
+| `push_tokens` | Expo push token per user, for the `notify-sos` function |
+| `join_attempts` | Rate-limiter ledger. No client ever touches it |
 
 Changes from the original draft, and why:
 
@@ -230,64 +143,18 @@ breaks in two specific ways:
 
 **1. Infinite recursion.** A policy *on* `memberships` that queries `memberships`
 recurses; Postgres raises `infinite recursion detected in policy for relation
-"memberships"`. Use a `security definer` helper, which bypasses RLS on its inner query:
-
-```sql
-create or replace function public.is_party_member(p_party_id uuid)
-returns boolean
-language sql
-security definer
-set search_path = public
-stable
-as $$
-  select exists (
-    select 1 from memberships
-    where party_id = p_party_id
-      and user_id = auth.uid()
-      and left_at is null
-  );
-$$;
-```
-
-Every table's policies call `public.is_party_member(party_id)` — including
-`memberships`' own.
+"memberships"`. The fix is a `security definer` helper — `is_party_member(party_id)` —
+whose inner query bypasses RLS and breaks the cycle. Every table's policies call it,
+including `memberships`' own. (`is_party_owner` and `is_member_sharing` follow the same
+shape.)
 
 **2. Joining is a chicken-and-egg.** To insert your membership row you'd have to
-already be a member. So there is **no self-insert policy on `memberships`.** All joins
-go through a `security definer` RPC:
+already be a member. So there is **no self-insert policy on `memberships`.** Creating
+goes through `create_party()`, joining through `join_party()`, both `security definer`.
 
-```sql
-create or replace function public.join_party(p_invite_code text, p_display_name text)
-returns uuid
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_party_id uuid;
-begin
-  if auth.uid() is null then
-    raise exception 'not_authenticated';
-  end if;
-
-  select id into v_party_id
-  from parties
-  where invite_code = upper(p_invite_code)
-    and (expires_at is null or expires_at > now());
-
-  if v_party_id is null then
-    raise exception 'invalid_or_expired_code';
-  end if;
-
-  insert into memberships (party_id, user_id, display_name)
-  values (v_party_id, auth.uid(), p_display_name)
-  on conflict (party_id, user_id)
-    do update set display_name = excluded.display_name, left_at = null;
-
-  return v_party_id;
-end;
-$$;
-```
+`join_party()` returns a status object rather than raising: raising would abort the
+transaction and roll back the `join_attempts` row the rate limiter depends on. Statuses
+are `joined` / `invalid_or_expired_code` / `rate_limited` / `not_authenticated`.
 
 Other policy notes:
 
@@ -353,33 +220,10 @@ see an SOS has their phone in a pocket, screen off, app backgrounded or killed �
 subscription is dead. Two server-side mechanisms replace the client-side approach:
 
 **1. The system chat message comes from a Postgres trigger,** not from clients. If every
-subscribed client posts it, a five-person party gets five identical messages.
-
-```sql
-create or replace function public.sos_system_message()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_name text;
-begin
-  select display_name into v_name
-  from memberships
-  where party_id = new.party_id and user_id = new.user_id;
-
-  insert into messages (party_id, user_id, text, type)
-  values (new.party_id, new.user_id,
-          coalesce(v_name, 'Someone') || ' triggered an SOS', 'system');
-  return new;
-end;
-$$;
-
-create trigger sos_posts_system_message
-  after insert on sos_events
-  for each row execute function public.sos_system_message();
-```
+subscribed client posts it, a five-person party gets five identical messages — and if
+every app happens to be backgrounded, which is the normal case for an SOS, nobody posts
+it at all. The `sos_posts_system_message` trigger on `sos_events` handles it, and
+`messages.type = 'system'` is not insertable by clients.
 
 **2. Push comes from the server.** A Supabase database webhook on `sos_events` insert
 calls the `notify-sos` Edge Function, which looks up every party member's row in
@@ -494,11 +338,15 @@ profile, device matrix, walk script and decision rule. Record the outcome in
 `DECISION.md` at the repo root, update the background-location row in section 1 to
 state the decision rather than the assumption, then delete the spike directory.
 
-**Phase 1 — Party and map skeleton.**
-Create/join party (via the `join_party` RPC), foreground location sharing,
-`current_positions` wired to Realtime, map with pins — heading arrows and staleness
-badges included from the start, not bolted on later. Offline queue and Sentry land here
-too; both are much harder to retrofit.
+**Phase 1 — Party and map skeleton.** *Backend done; app outstanding.*
+Create/join party (via the `create_party` / `join_party` RPCs), foreground location
+sharing, `current_positions` wired to Realtime, map with pins — heading arrows and
+staleness badges included from the start, not bolted on later. Offline queue and Sentry
+land here too; both are much harder to retrofit.
+
+The database half is built and tested: `supabase/schema.sql`, `supabase/cron.sql`, and
+a 23-check RLS suite in `supabase/tests/`. What remains is the Expo app and the
+`notify-sos` / `get-party-watch-data` Edge Functions.
 
 **Phase 2 — Buddy detail and distance list.**
 Buddies tab, compass/distance/altitude detail screen, barometer-vs-GPS altitude logic
