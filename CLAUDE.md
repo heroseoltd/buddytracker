@@ -481,12 +481,18 @@ Haversine plus initial-bearing formula. No dependency needed.
 
 Each phase is a working, testable build.
 
-**Phase 0 — Background location spike (do this first).**
+**Phase 0 — Background location spike (do this first).** *Instrument built; walk test
+outstanding.*
 A throwaway app that does nothing but log background location fixes to local storage.
 Take it on one real walk per OS. This is the highest-risk unknown in the project, the
 fallback costs money and changes the native build setup, and every later phase sits on
 top of it. Decide `expo-location` vs Transistorsoft here, before writing product code.
 See section 8 for what counts as passing.
+
+Lives in `spike-background-location/` — see its `TEST-PROTOCOL.md` for the build
+profile, device matrix, walk script and decision rule. Record the outcome in
+`DECISION.md` at the repo root, update the background-location row in section 1 to
+state the decision rather than the assumption, then delete the spike directory.
 
 **Phase 1 — Party and map skeleton.**
 Create/join party (via the `join_party` RPC), foreground location sharing,
