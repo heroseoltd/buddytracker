@@ -338,15 +338,25 @@ profile, device matrix, walk script and decision rule. Record the outcome in
 `DECISION.md` at the repo root, update the background-location row in section 1 to
 state the decision rather than the assumption, then delete the spike directory.
 
-**Phase 1 — Party and map skeleton.** *Backend done; app outstanding.*
+**Phase 1 — Party and map skeleton.** *Backend done. App shell built against fixture
+data; Supabase and Mapbox not yet wired in.*
 Create/join party (via the `create_party` / `join_party` RPCs), foreground location
 sharing, `current_positions` wired to Realtime, map with pins — heading arrows and
 staleness badges included from the start, not bolted on later. Offline queue and Sentry
 land here too; both are much harder to retrofit.
 
 The database half is built and tested: `supabase/schema.sql`, `supabase/cron.sql`, and
-a 23-check RLS suite in `supabase/tests/`. What remains is the Expo app and the
-`notify-sos` / `get-party-watch-data` Edge Functions.
+a 23-check RLS suite in `supabase/tests/`.
+
+The app shell is built and runs on fixture data — all five tabs, buddy detail,
+onboarding, press-and-hold SOS, pause-sharing, and a simulated offline queue. `lib/`
+holds the real bearing and altitude maths; `lib/store.ts` is the seam the Supabase
+client replaces, and the hooks read from it and nothing else so the screens shouldn't
+change. The map is a tile-free relative-position view standing in for Mapbox.
+
+What remains for Phase 1: the Supabase client behind `lib/store.ts`, a real
+`lib/queue.ts`, `expo-location`, Sentry, and the `notify-sos` /
+`get-party-watch-data` Edge Functions.
 
 **Phase 2 — Buddy detail and distance list.**
 Buddies tab, compass/distance/altitude detail screen, barometer-vs-GPS altitude logic

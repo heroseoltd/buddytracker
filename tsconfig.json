@@ -1,0 +1,15 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    // lib/*.test.ts run under `node --test --experimental-strip-types`, whose ESM
+    // resolver requires explicit .ts extensions. Metro never sees those files.
+    "allowImportingTsExtensions": true,
+    "types": ["node", "react"],
+    "paths": {
+      "@/*": ["./*"]
+    }
+  },
+  "include": ["**/*.ts", "**/*.tsx", ".expo/types/**/*.ts", "expo-env.d.ts"],
+  "exclude": ["node_modules", "spike-background-location", "web-watch", "dist"]
+}
