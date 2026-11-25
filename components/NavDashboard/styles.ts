@@ -1,0 +1,117 @@
+import { StyleSheet } from 'react-native';
+
+import { colors, space, type } from '@/lib/theme';
+
+export const styles = StyleSheet.create({
+  card: {
+    alignSelf: 'stretch',
+    backgroundColor: colors.surfaceRaised,
+    paddingTop: 4,
+    paddingBottom: 4,
+    gap: 2,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.line,
+  },
+  collapsed: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: space.md,
+    minHeight: 36,
+    gap: space.sm,
+  },
+  collapsedMain: {
+    flex: 1,
+    minWidth: 0,
+    justifyContent: 'center',
+  },
+  collapsedText: {
+    color: colors.text,
+    ...type.label,
+    includeFontPadding: false,
+  },
+  page: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: space.lg,
+    minHeight: 40,
+  },
+  chartPage: {
+    paddingHorizontal: space.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 40,
+    gap: 2,
+  },
+  pageRule: {
+    width: 1,
+    height: 22,
+    backgroundColor: colors.line,
+  },
+  stat: { flex: 1, alignItems: 'center', minWidth: 0 },
+  statValue: {
+    color: colors.text,
+    fontSize: 16,
+    lineHeight: 20,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
+  statLabel: {
+    color: colors.textFaint,
+    fontSize: 10,
+    lineHeight: 12,
+    fontWeight: '500',
+    includeFontPadding: false,
+    marginTop: 1,
+  },
+  nowElev: {
+    color: colors.textSoft,
+    fontSize: 10,
+    lineHeight: 12,
+    fontWeight: '500',
+    includeFontPadding: false,
+  },
+  footer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: space.md,
+    minHeight: 28,
+  },
+  pause: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: colors.ok,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pauseResume: { backgroundColor: colors.accent },
+  pausedHint: {
+    color: colors.warn,
+    ...type.caption,
+    includeFontPadding: false,
+  },
+  footerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minWidth: 52,
+    justifyContent: 'flex-end',
+  },
+  chevron: {
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dots: { flexDirection: 'row', gap: 5, alignItems: 'center' },
+  dot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.line,
+  },
+  dotOn: { backgroundColor: colors.accent, width: 7, height: 7, borderRadius: 4 },
+  pressed: { opacity: 0.75 },
+});

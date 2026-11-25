@@ -19,9 +19,46 @@ export const PARTY: Party = {
   createdBy: 'user-sam',
   createdAt: Date.now() - 2 * 60 * 60 * 1000,
   expiresAt: Date.now() + 46 * 60 * 60 * 1000,
+  briefNotes: 'Brown Tongue ascent. Turn back if cloud drops below Lingmell.',
+  meetAt: Date.now() - 90 * 60 * 1000,
+  returnBy: Date.now() + 3 * 60 * 60 * 1000,
+  emergencyContactName: 'Alex (base)',
+  emergencyContactPhone: '07700 900123',
 };
 
 export const SELF_ID = 'user-sam';
+
+/** Local solo session — not a party. Map / plan work without Start or Join. */
+export const IDLE_PARTY_ID = 'idle';
+export const LOCAL_SELF_ID = 'local-self';
+
+export const IDLE_PARTY: Party = {
+  id: IDLE_PARTY_ID,
+  name: '',
+  inviteCode: '',
+  createdBy: LOCAL_SELF_ID,
+  createdAt: 0,
+  expiresAt: null,
+  briefNotes: null,
+  meetAt: null,
+  returnBy: null,
+  emergencyContactName: null,
+  emergencyContactPhone: null,
+};
+
+export function idleSelfMembership(now: number): Membership {
+  return {
+    partyId: IDLE_PARTY_ID,
+    userId: LOCAL_SELF_ID,
+    displayName: 'You',
+    role: 'owner',
+    isSharing: true,
+    status: null,
+    avatarUrl: null,
+    joinedAt: now,
+    leftAt: null,
+  };
+}
 
 export type MockMember = {
   membership: Membership;
@@ -56,6 +93,8 @@ const member = (
     displayName,
     role,
     isSharing: true,
+    status: null,
+    avatarUrl: null,
     joinedAt: PARTY.createdAt,
     leftAt: null,
   },
@@ -95,6 +134,25 @@ export const MEMBERS: MockMember[] = [
 
 export const MEMBERSHIPS: Membership[] = MEMBERS.map((m) => m.membership);
 
+export const FIXTURE_PARTY_ID = PARTY.id;
+
+const FIXTURE_USER_IDS = new Set(MEMBERS.map((m) => m.membership.userId));
+const FIXTURE_NAMES = new Set(
+  MEMBERS.map((m) => m.membership.displayName.trim().toLowerCase())
+);
+
+export function isFixturePartyId(partyId: string | null | undefined): boolean {
+  return partyId === FIXTURE_PARTY_ID || partyId === IDLE_PARTY_ID;
+}
+
+export function isFixtureUserId(userId: string | null | undefined): boolean {
+  return typeof userId === 'string' && (FIXTURE_USER_IDS.has(userId) || userId === LOCAL_SELF_ID);
+}
+
+export function isFixtureDisplayName(name: string | null | undefined): boolean {
+  return typeof name === 'string' && FIXTURE_NAMES.has(name.trim().toLowerCase());
+}
+
 export function memberName(userId: string | null): string {
   if (!userId) return 'Someone';
   return MEMBERS.find((m) => m.membership.userId === userId)?.membership.displayName ?? 'Someone';
@@ -103,7 +161,13 @@ export function memberName(userId: string | null): string {
 /** Stable colour index per member, so a pin keeps its identity across screens. */
 export function memberIndex(userId: string): number {
   const i = MEMBERS.findIndex((m) => m.membership.userId === userId);
-  return i < 0 ? 0 : i;
+  if (i >= 0) return i;
+  // Live Supabase user ids aren't in the fixture list — stable colour from hash.
+  let h = 0;
+  for (let c = 0; c < userId.length; c++) {
+    h = (h * 31 + userId.charCodeAt(c)) >>> 0;
+  }
+  return h % 8;
 }
 
 // ---------------------------------------------------------------------------
@@ -177,9 +241,13 @@ export const INITIAL_MARKERS: MapMarker[] = [
     userId: 'user-nadia',
     type: 'hazard',
     note: 'Loose scree, take the left line',
+    noteHidden: false,
+    imageUrl: null,
+    imagePath: null,
     lat: 54.4576,
     lng: -3.2202,
     createdAt: Date.now() - 22 * 60 * 1000,
+    rallyAt: null,
   },
   {
     id: 'marker-2',
@@ -187,19 +255,27 @@ export const INITIAL_MARKERS: MapMarker[] = [
     userId: 'user-jamie',
     type: 'water',
     note: 'Beck crossing — last fill before the top',
+    noteHidden: false,
+    imageUrl: null,
+    imagePath: null,
     lat: 54.4604,
     lng: -3.2318,
     createdAt: Date.now() - 48 * 60 * 1000,
+    rallyAt: null,
   },
   {
     id: 'marker-3',
     partyId: PARTY.id,
     userId: SELF_ID,
     type: 'viewpoint',
-    note: 'Wastwater looking back',
+    note: 'Wastwater looking back — private memo',
+    noteHidden: true,
+    imageUrl: null,
+    imagePath: null,
     lat: 54.4631,
     lng: -3.2524,
     createdAt: Date.now() - 65 * 60 * 1000,
+    rallyAt: null,
   },
   {
     id: 'marker-4',
@@ -207,9 +283,41 @@ export const INITIAL_MARKERS: MapMarker[] = [
     userId: 'user-tom',
     type: 'camp',
     note: 'Bothy — bail-out if weather turns',
+    noteHidden: false,
+    imageUrl: null,
+    imagePath: null,
     lat: 54.4662,
     lng: -3.2688,
     createdAt: Date.now() - 88 * 60 * 1000,
+    rallyAt: null,
+  },
+  {
+    id: 'marker-cars',
+    partyId: PARTY.id,
+    userId: SELF_ID,
+    type: 'cars',
+    note: 'Wasdale Head car park',
+    noteHidden: false,
+    imageUrl: null,
+    imagePath: null,
+    lat: 54.4676,
+    lng: -3.274,
+    createdAt: Date.now() - 120 * 60 * 1000,
+    rallyAt: null,
+  },
+  {
+    id: 'marker-bail',
+    partyId: PARTY.id,
+    userId: 'user-jamie',
+    type: 'bail_out',
+    note: 'Drop to the corridor path',
+    noteHidden: false,
+    imageUrl: null,
+    imagePath: null,
+    lat: 54.462,
+    lng: -3.245,
+    createdAt: Date.now() - 70 * 60 * 1000,
+    rallyAt: null,
   },
 ];
 

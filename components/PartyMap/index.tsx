@@ -1,228 +1,268 @@
-import { useMemo } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle, G, Line, Path, Polygon, Text as SvgText } from 'react-native-svg';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { formatDistance, toLocalPlane } from '@/lib/bearing';
-import { memberIndex } from '@/lib/mockData';
-import { colors, markerColors, pinColor, radius, space, type } from '@/lib/theme';
-import { initials } from '@/lib/format';
-import type { Buddy, MapMarker, Position } from '@/types/party';
+import { formatDistance } from '@/lib/bearing';
+import { formatLatLng } from '@/lib/navigate';
+import { hasMapboxToken } from '@/lib/mapbox';
+import { useMapStyle } from '@/lib/mapStyle';
+import type { WeatherIconName } from '@/lib/weather';
+import { colors, radius, space, type } from '@/lib/theme';
+import { MapboxMap } from './MapboxMap';
+import { RelativeMap, type PartyMapProps } from './RelativeMap';
 
 /**
- * Stands in for Mapbox until a token exists.
- *
- * This is not a fake map — it is a relative-position view centred on you, with
- * true bearings and metric range rings. Everything a tile layer would add is
- * terrain context; everything the product actually computes (distance, bearing,
- * heading, staleness) is real and rendered from the same functions the Mapbox
- * version will use. Swapping in <MapboxGL.MapView> replaces the backdrop and the
- * projection, not the logic above it.
+ * Mapbox outdoors tiles when EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN is set;
+ * otherwise the relative-position SVG stand-in (same pins / maths).
  */
-
-const RING_STEPS_M = [100, 250, 500, 1000, 2000, 5000];
-const PIN_R = 13;
-
-type Props = {
-  self: Position | null;
-  buddies: Buddy[];
-  markers: MapMarker[];
-  size: number;
-};
-
-export function PartyMap({ self, buddies, markers, size }: Props) {
-  const centre = size / 2;
-  const usable = Math.max(20, centre - 26);
-
-  const plot = useMemo(() => {
-    if (!self) return null;
-
-    const buddyOffsets = buddies.map((b) =>
-      b.position ? toLocalPlane(self, b.position) : null
-    );
-
-    /**
-     * Scale to the furthest *buddy*, not the furthest marker.
-     *
-     * A camp pin two kilometres back down the valley would otherwise set the
-     * scale and squash the whole party into the middle — the people are the
-     * point of this view, and out-of-range markers are handled by clamping them
-     * to the rim below.
-     */
-    const furthestBuddy = Math.max(
-      150,
-      ...buddyOffsets.map((o) => (o ? Math.hypot(o.east, o.north) : 0))
-    );
-    const outer = furthestBuddy * 1.15;
-    const metresToPx = usable / outer;
-
-    const project = (o: { east: number; north: number }) => {
-      const dist = Math.hypot(o.east, o.north);
-      const clamped = dist > outer;
-      // Beyond the edge, keep the true bearing and pin it to the rim.
-      const scale = clamped ? (usable * 0.97) / dist : metresToPx;
-      return { x: centre + o.east * scale, y: centre - o.north * scale, clamped };
-    };
-
-    return {
-      outer,
-      // Only label rings with room to breathe — inner ones stack illegibly.
-      rings: RING_STEPS_M.filter((r) => r <= outer && r / outer > 0.18),
-      points: buddies.map((b, i) => ({
-        buddy: b,
-        ...(buddyOffsets[i] ? project(buddyOffsets[i]!) : { x: centre, y: centre, clamped: false }),
-        visible: buddyOffsets[i] != null,
-      })),
-      marks: markers.map((m) => ({ marker: m, ...project(toLocalPlane(self, m)) })),
-    };
-  }, [self, buddies, markers, centre, usable]);
-
-  if (!self || !plot) {
+export function PartyMap(props: PartyMapProps) {
+  const mapStyle = useMapStyle();
+  if (hasMapboxToken()) {
     return (
-      <View style={[styles.empty, { width: size, height: size }]}>
-        <Text style={styles.emptyText}>Waiting for your first fix…</Text>
-      </View>
+      <MapboxMap
+        {...props}
+        basemap={mapStyle.basemap}
+        terrain3d={mapStyle.terrain3d}
+        showPaths={mapStyle.paths}
+        showTopo={mapStyle.topo}
+      />
     );
   }
-
-  return (
-    <View style={{ width: size, height: size }}>
-      <Svg width={size} height={size}>
-        {/* Range rings. Labels ride the north-east diagonal so they spread out
-            radially instead of stacking in a column above the centre. */}
-        {plot.rings.map((r) => {
-          const rpx = (r / plot.outer) * usable;
-          const diag = Math.SQRT1_2;
-          return (
-            <G key={r}>
-              <Circle cx={centre} cy={centre} r={rpx} stroke={colors.line} strokeWidth={1} fill="none" />
-              <SvgText
-                x={centre + rpx * diag + 4}
-                y={centre - rpx * diag - 2}
-                fill={colors.textFaint}
-                fontSize={9}
-              >
-                {formatDistance(r)}
-              </SvgText>
-            </G>
-          );
-        })}
-
-        <Line
-          x1={centre}
-          y1={centre - usable}
-          x2={centre}
-          y2={centre + usable}
-          stroke={colors.line}
-          strokeWidth={1}
-          strokeDasharray="2 6"
-        />
-        <Line
-          x1={centre - usable}
-          y1={centre}
-          x2={centre + usable}
-          y2={centre}
-          stroke={colors.line}
-          strokeWidth={1}
-          strokeDasharray="2 6"
-        />
-        <SvgText
-          x={centre}
-          y={centre - usable - 8}
-          fill={colors.textSoft}
-          fontSize={11}
-          fontWeight="700"
-          textAnchor="middle"
-        >
-          N
-        </SvgText>
-
-        {/* Hazard / water / camp / viewpoint. Hollow when clamped to the rim,
-            so "over there somewhere" never reads as an exact position. */}
-        {plot.marks.map(({ marker, x, y, clamped }) => {
-          const d = clamped ? 5 : 6;
-          return (
-            <Polygon
-              key={marker.id}
-              points={`${x},${y - d} ${x + d},${y} ${x},${y + d} ${x - d},${y}`}
-              fill={clamped ? 'none' : markerColors[marker.type]}
-              stroke={markerColors[marker.type]}
-              strokeWidth={clamped ? 1.5 : 0}
-              opacity={0.9}
-            />
-          );
-        })}
-
-        {plot.points.map(({ buddy, x, y, visible }) => {
-          if (!visible) return null;
-          const colour = pinColor(memberIndex(buddy.membership.userId));
-          return (
-            <G key={buddy.membership.userId} opacity={buddy.isStale ? 0.45 : 1}>
-              {buddy.position?.heading != null && !buddy.isStale ? (
-                <Path
-                  d={`M ${x} ${y - 21} l 4.5 7.5 l -9 0 Z`}
-                  fill={colour}
-                  transform={`rotate(${buddy.position.heading} ${x} ${y})`}
-                />
-              ) : null}
-              {/* Ground-coloured stroke keeps overlapping pins readable as separate people. */}
-              <Circle cx={x} cy={y} r={PIN_R} fill={colour} stroke={colors.ground} strokeWidth={2} />
-              <SvgText
-                x={x}
-                y={y + 4}
-                fill="#0B0F14"
-                fontSize={11}
-                fontWeight="700"
-                textAnchor="middle"
-              >
-                {initials(buddy.membership.displayName)}
-              </SvgText>
-            </G>
-          );
-        })}
-
-        {/* You, always centred */}
-        <G>
-          {self.heading != null ? (
-            <Path
-              d={`M ${centre} ${centre - 23} l 5 8 l -10 0 Z`}
-              fill={colors.text}
-              transform={`rotate(${self.heading} ${centre} ${centre})`}
-            />
-          ) : null}
-          <Circle cx={centre} cy={centre} r={16} stroke={colors.text} strokeWidth={1.5} fill="none" opacity={0.35} />
-          <Circle cx={centre} cy={centre} r={8} fill={colors.text} stroke={colors.ground} strokeWidth={2} />
-        </G>
-      </Svg>
-    </View>
-  );
+  return <RelativeMap {...props} />;
 }
 
-export function MapLegend({ nearbyCount }: { nearbyCount: number }) {
+export function MapLegend({
+  nearbyCount,
+  furthestM,
+  furthestName,
+  lat,
+  lng,
+  weatherShort,
+  weatherIcon,
+  onPress,
+}: {
+  nearbyCount: number;
+  furthestM?: number | null;
+  furthestName?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  /** Short weather text e.g. "12°". */
+  weatherShort?: string | null;
+  weatherIcon?: WeatherIconName | null;
+  onPress?: () => void;
+}) {
+  const nearby =
+    nearbyCount === 0
+      ? 'Nobody nearby'
+      : `${nearbyCount} nearby`;
+  const line = [nearby, weatherShort].filter(Boolean).join(' · ');
+
   return (
-    <View style={styles.legend}>
-      <Text style={styles.legendText}>
-        {nearbyCount === 0
-          ? 'Nobody within 500m'
-          : `${nearbyCount} ${nearbyCount === 1 ? 'buddy' : 'buddies'} within 500m`}
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${line}. Show map details.`}
+      onPress={onPress}
+      disabled={!onPress}
+      style={({ pressed }) => [styles.legend, pressed && onPress ? styles.legendPressed : null]}
+    >
+      {weatherIcon ? (
+        <Ionicons name={weatherIcon} size={16} color={colors.text} />
+      ) : null}
+      <Text style={styles.legendText} numberOfLines={1}>
+        {line}
       </Text>
+      {onPress ? <Text style={styles.hint}>Details</Text> : null}
+    </Pressable>
+  );
+}
+
+/** Compact status for the Map tab header — sits to the right of the title. */
+export function MapHeaderStatus({
+  nearbyCount,
+  partyLabel,
+  weatherShort,
+  weatherIcon,
+  weatherAlertLevel,
+  onPressDetails,
+  onPressAlert,
+}: {
+  nearbyCount: number;
+  /** Overrides the nearby/alone chip, e.g. "No trip" when idle. */
+  partyLabel?: string | null;
+  weatherShort?: string | null;
+  weatherIcon?: WeatherIconName | null;
+  weatherAlertLevel?: 'watch' | 'storm' | null;
+  onPressDetails?: () => void;
+  onPressAlert?: () => void;
+}) {
+  const nearby = partyLabel ?? (nearbyCount === 0 ? 'Alone' : `${nearbyCount} nearby`);
+  const bits = [weatherShort, nearby].filter(Boolean).join(' · ');
+
+  return (
+    <View style={styles.headerStatus}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${bits}. Map details.`}
+        onPress={onPressDetails}
+        disabled={!onPressDetails}
+        style={({ pressed }) => [styles.headerStatusMain, pressed && styles.legendPressed]}
+      >
+        {weatherIcon ? (
+          <Ionicons name={weatherIcon} size={16} color={colors.textSoft} />
+        ) : null}
+        <Text style={styles.headerStatusText} numberOfLines={1}>
+          {bits}
+        </Text>
+      </Pressable>
+      {weatherAlertLevel && weatherAlertLevel !== 'none' ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Weather warning"
+          onPress={onPressAlert}
+          style={({ pressed }) => [styles.headerAlert, pressed && styles.legendPressed]}
+        >
+          <Ionicons
+            name={weatherAlertLevel === 'storm' ? 'thunderstorm' : 'warning'}
+            size={16}
+            color={weatherAlertLevel === 'storm' ? colors.danger : colors.warn}
+          />
+        </Pressable>
+      ) : null}
     </View>
   );
 }
+
+export function WeatherAlertChip({
+  title,
+  level,
+  onPress,
+}: {
+  title: string;
+  level: 'watch' | 'storm';
+  onPress?: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.alertChip,
+        level === 'storm' ? styles.alertStorm : styles.alertWatch,
+        pressed && styles.legendPressed,
+      ]}
+    >
+      <Ionicons
+        name={level === 'storm' ? 'thunderstorm' : 'warning'}
+        size={14}
+        color={level === 'storm' ? colors.danger : colors.warn}
+      />
+      <Text
+        style={[styles.alertText, level === 'storm' ? styles.alertTextStorm : null]}
+        numberOfLines={1}
+      >
+        {title}
+      </Text>
+    </Pressable>
+  );
+}
+
+/** Build the longer detail body for the legend tap sheet. */
+export function mapLegendDetails(opts: {
+  nearbyCount: number;
+  furthestM?: number | null;
+  furthestName?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  weatherLine?: string | null;
+  onTrip?: boolean;
+}): string {
+  const nearby = opts.onTrip === false
+    ? 'Not on a trip'
+    : opts.nearbyCount === 0
+      ? 'Nobody within 500m'
+      : `${opts.nearbyCount} ${opts.nearbyCount === 1 ? 'buddy' : 'buddies'} within 500m`;
+  const furthest =
+    opts.furthestM != null && opts.furthestName
+      ? `Furthest: ${opts.furthestName} · ${formatDistance(opts.furthestM)}`
+      : opts.furthestM != null
+        ? `Furthest · ${formatDistance(opts.furthestM)}`
+        : null;
+  const coords =
+    opts.lat != null && opts.lng != null ? formatLatLng(opts.lat, opts.lng) : null;
+  return [nearby, furthest, coords, opts.weatherLine].filter(Boolean).join('\n');
+}
+
+export type { PartyMapProps };
 
 const styles = StyleSheet.create({
-  empty: {
+  headerStatus: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
+    gap: space.sm,
+    flexShrink: 1,
+    minWidth: 0,
   },
-  emptyText: { color: colors.textFaint, ...type.body },
+  headerStatusMain: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  headerStatusText: {
+    color: colors.textSoft,
+    ...type.label,
+    flexShrink: 1,
+    includeFontPadding: false,
+  },
+  headerAlert: {
+    paddingHorizontal: 2,
+    paddingVertical: 2,
+  },
   legend: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
     backgroundColor: colors.surfaceRaised,
     borderRadius: radius.pill,
-    paddingHorizontal: space.lg,
-    paddingVertical: space.sm,
+    paddingHorizontal: space.md,
+    paddingVertical: space.md,
+    minHeight: 36,
     alignSelf: 'center',
+    maxWidth: '92%',
   },
-  legendText: { color: colors.text, ...type.label },
+  legendPressed: { opacity: 0.85 },
+  legendText: {
+    color: colors.text,
+    ...type.label,
+    flexShrink: 1,
+    includeFontPadding: false,
+  },
+  hint: { color: colors.textFaint, ...type.caption, includeFontPadding: false },
+  alertChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    minHeight: 32,
+    alignSelf: 'center',
+    maxWidth: '92%',
+    borderWidth: 1,
+  },
+  alertWatch: {
+    backgroundColor: '#2A2110',
+    borderColor: colors.warn,
+  },
+  alertStorm: {
+    backgroundColor: colors.dangerSoft,
+    borderColor: colors.danger,
+  },
+  alertText: {
+    color: colors.warn,
+    ...type.caption,
+    flexShrink: 1,
+    includeFontPadding: false,
+  },
+  alertTextStorm: { color: colors.danger },
 });

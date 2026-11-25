@@ -1,39 +1,237 @@
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
+import { useRouter } from 'expo-router';
 
+import { AlertsPanel } from '@/components/AlertsPanel';
 import { useParty } from '@/hooks/useParty';
 import { usePartyPositions } from '@/hooks/usePartyPositions';
-import { resetDemo } from '@/lib/store';
+import { getBackgroundPermissionStatus } from '@/lib/backgroundLocation';
+import { getBarometerAvailable, probeBarometer } from '@/lib/barometer';
+import { initials, errorMessage } from '@/lib/format';
+import {
+  getExpeditionMode,
+  getQuietChat,
+  loadPreferences,
+  setExpeditionMode,
+  setQuietChat,
+  subscribePreferences,
+} from '@/lib/preferences';
+import { hasSupabaseConfig } from '@/lib/supabase';
+import { deleteMyData, resetDemo, updateMyProfile } from '@/lib/store';
 import { colors, radius, space, type } from '@/lib/theme';
 
+function backgroundLabel(status: string | null): { value: string; tone: 'ok' | 'warn' } {
+  if (status == null) return { value: 'Checking…', tone: 'ok' };
+  if (status === 'web') return { value: 'Not on web', tone: 'warn' };
+  if (status === 'granted') return { value: 'Always — granted', tone: 'ok' };
+  if (status === 'denied') return { value: 'Denied', tone: 'warn' };
+  return { value: 'When in use only', tone: 'warn' };
+}
+
 export default function ProfileScreen() {
-  const { party, self, isSharing, setSharing, isOnline, queuedWrites } = useParty();
+  const router = useRouter();
+  const { party, self, isOnline, queuedWrites } = useParty();
   const { selfIsStale } = usePartyPositions();
-  const [watchLink, setWatchLink] = useState<string | null>(null);
-  const [notifyOnSos, setNotifyOnSos] = useState(false);
+  const [barometer, setBarometer] = useState<boolean | null>(getBarometerAvailable());
+  const [bgStatus, setBgStatus] = useState<string | null>(null);
+  const [quiet, setQuiet] = useState(getQuietChat);
+  const [expedition, setExpedition] = useState(getExpeditionMode);
+  const [editName, setEditName] = useState(self?.displayName ?? '');
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(self?.avatarUrl ?? null);
+  const [avatarMime, setAvatarMime] = useState<string | null>(null);
+  const [profileBusy, setProfileBusy] = useState(false);
+
+  const live = hasSupabaseConfig();
+
+  useEffect(() => {
+    setEditName(self?.displayName ?? '');
+    if (!avatarPreview?.startsWith('file:') && !avatarPreview?.startsWith('content:')) {
+      setAvatarPreview(self?.avatarUrl ?? null);
+    }
+  }, [self?.displayName, self?.avatarUrl]);
+
+  useEffect(() => {
+    void probeBarometer().then(setBarometer);
+    void getBackgroundPermissionStatus().then(setBgStatus);
+    void loadPreferences().then(() => {
+      setQuiet(getQuietChat());
+      setExpedition(getExpeditionMode());
+    });
+    return subscribePreferences(() => {
+      setQuiet(getQuietChat());
+      setExpedition(getExpeditionMode());
+    });
+  }, []);
+
+  const onToggleExpedition = (value: boolean) => {
+    if (value) {
+      Alert.alert(
+        'Expedition mode',
+        'Slows GPS to about every 2–3 minutes with lower accuracy to save battery. Buddies will see you update less often. Following a GPX route temporarily uses higher accuracy again.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Turn on', onPress: () => void setExpeditionMode(true) },
+        ]
+      );
+      return;
+    }
+    void setExpeditionMode(false);
+  };
+
+  const onPickAvatar = async () => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Photos', 'Allow photo access to set a map icon.');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.7,
+      allowsEditing: true,
+      aspect: [1, 1],
+    });
+    if (result.canceled || !result.assets[0]) return;
+    const asset = result.assets[0];
+    let uri = asset.uri;
+    // Android content:// often fails Storage upload — copy into app cache first.
+    try {
+      const { materializeLocalImageUri } = await import('@/lib/imageUpload');
+      uri = await materializeLocalImageUri(uri);
+    } catch {
+      // keep picker uri
+    }
+    setAvatarPreview(uri);
+    setAvatarMime(asset.mimeType ?? 'image/jpeg');
+  };
+
+  const onSaveProfile = async () => {
+    setProfileBusy(true);
+    try {
+      const pickedLocal =
+        avatarPreview &&
+        (avatarPreview.startsWith('file:') ||
+          avatarPreview.startsWith('content:') ||
+          avatarPreview.startsWith('blob:') ||
+          avatarPreview.startsWith('ph://'));
+      const saved = await updateMyProfile({
+        displayName: editName,
+        localAvatarUri: pickedLocal ? avatarPreview : null,
+        localAvatarMime: pickedLocal ? avatarMime : null,
+      });
+      if (saved.avatarUrl) setAvatarPreview(saved.avatarUrl);
+      setEditName(saved.displayName);
+      Alert.alert('Saved', 'Name and map icon updated — check the map pin.');
+    } catch (e) {
+      Alert.alert('Profile', errorMessage(e, 'Could not save profile'));
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+
+  const onDeleteData = () => {
+    Alert.alert(
+      'Delete my data?',
+      'Removes your memberships, positions, location history and messages. Cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            void deleteMyData()
+              .then(() => router.replace('/onboarding'))
+              .catch((e) =>
+                Alert.alert('Delete failed', e instanceof Error ? e.message : 'Try again')
+              );
+          },
+        },
+      ]
+    );
+  };
+
+  const barometerLabel =
+    barometer == null ? 'Checking…' : barometer ? 'Present' : 'Not available';
+  const barometerTone: 'ok' | 'warn' = barometer ? 'ok' : 'warn';
+  const bg = backgroundLabel(bgStatus);
 
   return (
     <ScrollView contentContainerStyle={styles.content}>
       <View style={styles.card}>
-        <Text style={styles.name}>{self?.displayName ?? 'You'}</Text>
+        <Text style={styles.cardTitle}>Your profile</Text>
+        <Text style={styles.rowSub}>Name and photo show on the map for your party.</Text>
+        <View style={styles.profileRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Change profile photo"
+            onPress={() => void onPickAvatar()}
+            style={styles.avatarBtn}
+          >
+            {avatarPreview ? (
+              <Image source={{ uri: avatarPreview }} style={styles.avatarImage} />
+            ) : (
+              <Text style={styles.avatarInitials}>{initials(editName || 'You')}</Text>
+            )}
+          </Pressable>
+          <View style={styles.profileFields}>
+            <TextInput
+              value={editName}
+              onChangeText={setEditName}
+              placeholder="Display name"
+              placeholderTextColor={colors.textFaint}
+              maxLength={40}
+              style={styles.nameInput}
+            />
+            <Pressable onPress={() => void onPickAvatar()}>
+              <Text style={styles.linkText}>
+                {avatarPreview ? 'Change photo' : 'Add photo for map pin'}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => void onSaveProfile()}
+          disabled={profileBusy || !editName.trim()}
+          style={({ pressed }) => [
+            styles.button,
+            (profileBusy || !editName.trim()) && styles.buttonDisabled,
+            pressed && styles.pressed,
+          ]}
+        >
+          {profileBusy ? (
+            <ActivityIndicator color="#fff" />
+          ) : (
+            <Text style={styles.buttonText}>Save profile</Text>
+          )}
+        </Pressable>
         <Text style={styles.sub}>
           {party.name} · {self?.role === 'owner' ? 'Trip owner' : 'Member'}
         </Text>
-        <Text style={styles.code}>Invite code {party.inviteCode}</Text>
       </View>
 
       <View style={styles.card}>
         <View style={styles.switchRow}>
           <View style={styles.switchBody}>
-            <Text style={styles.rowTitle}>Share my position</Text>
+            <Text style={styles.rowTitle}>Quiet chat on map</Text>
             <Text style={styles.rowSub}>
-              Off means you stay in the trip but disappear from everyone's map. You can still
-              see them.
+              Hides chat toasts on the map. SOS and system alerts still show.
             </Text>
           </View>
           <Switch
-            value={isSharing}
-            onValueChange={setSharing}
+            value={quiet}
+            onValueChange={(v) => void setQuietChat(v)}
             trackColor={{ true: colors.accent, false: colors.line }}
             thumbColor="#fff"
           />
@@ -41,9 +239,50 @@ export default function ProfileScreen() {
       </View>
 
       <View style={styles.card}>
+        <View style={styles.switchRow}>
+          <View style={styles.switchBody}>
+            <Text style={styles.rowTitle}>Expedition mode</Text>
+            <Text style={styles.rowSub}>
+              Low power for long days — GPS about every 2–3 minutes. You still share with the
+              party; just less often.
+            </Text>
+          </View>
+          <Switch
+            value={expedition}
+            onValueChange={onToggleExpedition}
+            trackColor={{ true: colors.accent, false: colors.line }}
+            thumbColor="#fff"
+          />
+        </View>
+      </View>
+
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Hiking buddies</Text>
+        <Text style={styles.rowSub}>
+          People from your trips, with distance and ascent from walks you finished together.
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.push('/contacts')}
+          style={({ pressed }) => [styles.button, pressed && styles.pressed]}
+        >
+          <Text style={styles.buttonText}>Open contacts</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.card}>
         <Text style={styles.cardTitle}>Device</Text>
-        <Row label="Background location" value="Always — granted" tone="ok" />
-        <Row label="Barometer" value="Present" tone="ok" />
+        <Row
+          label="GPS profile"
+          value={expedition ? 'Expedition (low power)' : 'Normal'}
+          tone={expedition ? 'warn' : 'ok'}
+        />
+        <Row label="Background location" value={bg.value} tone={bg.tone} />
+        <Row
+          label="Barometer"
+          value={barometerLabel}
+          tone={barometer == null ? 'ok' : barometerTone}
+        />
         <Row
           label="Sync"
           value={isOnline ? 'Up to date' : `${queuedWrites} waiting`}
@@ -56,69 +295,31 @@ export default function ProfileScreen() {
         />
       </View>
 
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>Friends &amp; family</Text>
-        <Text style={styles.rowSub}>
-          A read-only link showing your position and status. No app needed, and it shows nothing
-          else from the trip — not the chat, not the other members' details.
-        </Text>
-
-        {watchLink ? (
-          <>
-            <Text style={styles.link}>{watchLink}</Text>
-            <View style={styles.switchRow}>
-              <Text style={styles.rowTitle}>Notify them if I raise an SOS</Text>
-              <Switch
-                value={notifyOnSos}
-                onValueChange={setNotifyOnSos}
-                trackColor={{ true: colors.accent, false: colors.line }}
-                thumbColor="#fff"
-              />
-            </View>
-            <Pressable
-              onPress={() => {
-                setWatchLink(null);
-                setNotifyOnSos(false);
-              }}
-              accessibilityRole="button"
-            >
-              <Text style={styles.destructive}>Revoke link</Text>
-            </Pressable>
-          </>
-        ) : (
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setWatchLink('buddytracker.app/w/8f3c1a9e4b2d')}
-            style={({ pressed }) => [styles.button, pressed && styles.pressed]}
-          >
-            <Text style={styles.buttonText}>Create watch link</Text>
-          </Pressable>
-        )}
-      </View>
+      <AlertsPanel />
 
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Your data</Text>
         <Text style={styles.rowSub}>
           Deletes your memberships, positions, location history and messages. Cannot be undone.
         </Text>
-        <Pressable accessibilityRole="button">
+        <Pressable accessibilityRole="button" onPress={onDeleteData}>
           <Text style={styles.destructive}>Delete my data</Text>
         </Pressable>
       </View>
 
       <View style={styles.demoCard}>
-        <Text style={styles.demoTitle}>Demo build</Text>
+        <Text style={styles.demoTitle}>Demo controls</Text>
         <Text style={styles.demoBody}>
-          No backend and no map tiles. The party walks a real route from fixture data; positions,
-          distances and altitudes update on a timer. Supabase and Mapbox slot in behind the same
-          hooks.
+          {live
+            ? 'Supabase is connected. Reset leaves any trip and returns this phone to the idle map — it does not start a demo party.'
+            : 'No Supabase keys. Reset returns to the idle map. Start a trip to load the Scafell fixture demo.'}
         </Text>
         <Pressable
           onPress={resetDemo}
           accessibilityRole="button"
           style={({ pressed }) => [styles.button, pressed && styles.pressed]}
         >
-          <Text style={styles.buttonText}>Reset demo</Text>
+          <Text style={styles.buttonText}>Leave trip / reset</Text>
         </Pressable>
       </View>
     </ScrollView>
@@ -138,18 +339,44 @@ const styles = StyleSheet.create({
   content: { padding: space.lg, gap: space.lg, paddingBottom: space.xxl },
   card: { backgroundColor: colors.surface, borderRadius: radius.md, padding: space.lg, gap: space.md },
   cardTitle: { color: colors.text, ...type.heading },
-  name: { color: colors.text, ...type.title },
+  profileRow: { flexDirection: 'row', alignItems: 'center', gap: space.md },
+  avatarBtn: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: colors.surfaceRaised,
+    borderWidth: 1,
+    borderColor: colors.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarImage: { width: 72, height: 72 },
+  avatarInitials: { color: colors.text, ...type.heading },
+  profileFields: { flex: 1, gap: space.sm },
+  nameInput: {
+    backgroundColor: colors.surfaceRaised,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radius.md,
+    paddingHorizontal: space.md,
+    paddingVertical: space.md,
+    minHeight: 48,
+    color: colors.text,
+    ...type.body,
+    includeFontPadding: false,
+  },
+  linkText: { color: colors.accent, ...type.label },
   sub: { color: colors.textSoft, ...type.label },
-  code: { color: colors.textFaint, ...type.caption, letterSpacing: 1.5 },
+  buttonDisabled: { opacity: 0.4 },
   switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.lg },
   switchBody: { flex: 1, gap: 2 },
-  rowTitle: { color: colors.text, ...type.body },
+  rowTitle: { color: colors.text, ...type.body, flex: 1 },
   rowSub: { color: colors.textFaint, ...type.caption, lineHeight: 16 },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   rowLabel: { color: colors.textSoft, ...type.label },
   rowValue: { color: colors.ok, ...type.label },
   rowValueWarn: { color: colors.warn },
-  link: { color: colors.accent, ...type.label },
   button: {
     backgroundColor: colors.surfaceRaised,
     borderWidth: 1,
@@ -157,6 +384,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     paddingVertical: space.md,
     alignItems: 'center',
+    minHeight: 44,
+    justifyContent: 'center',
   },
   buttonText: { color: colors.text, ...type.label },
   pressed: { opacity: 0.7 },

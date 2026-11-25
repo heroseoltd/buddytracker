@@ -1,9 +1,10 @@
-import { useMemo } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 
 import { useStore } from '@/hooks/useParty';
 import { altitudeDelta } from '@/lib/altitude';
 import { bearingDeg, distanceM } from '@/lib/bearing';
-import { STALE_AFTER_MS } from '@/lib/theme';
+import { getStaleAfterMs, subscribePreferences } from '@/lib/preferences';
+import { buildTrailLines } from '@/lib/trails';
 import type { Buddy, Position } from '@/types/party';
 
 /**
@@ -17,6 +18,11 @@ import type { Buddy, Position } from '@/types/party';
  */
 export function usePartyPositions() {
   const state = useStore();
+  const staleAfterMs = useSyncExternalStore(
+    subscribePreferences,
+    getStaleAfterMs,
+    getStaleAfterMs
+  );
 
   return useMemo(() => {
     const self: Position | null = state.positions[state.selfId] ?? null;
@@ -37,7 +43,7 @@ export function usePartyPositions() {
           altitudeDeltaM: altitude.deltaM,
           altitudeConfidence: altitude.confidence,
           ageMs,
-          isStale: ageMs != null && ageMs > STALE_AFTER_MS,
+          isStale: ageMs != null && ageMs > staleAfterMs,
         };
       })
       .sort((a, b) => {
@@ -48,17 +54,24 @@ export function usePartyPositions() {
 
     const selfAgeMs = self ? state.now - self.updatedAt : null;
 
+    const trailUserIds = [
+      state.selfId,
+      ...buddies.map((b) => b.membership.userId),
+    ];
+
     return {
       self,
       selfMembership,
-      selfIsStale: selfAgeMs != null && selfAgeMs > STALE_AFTER_MS,
+      selfIsStale: selfAgeMs != null && selfAgeMs > staleAfterMs,
       buddies,
       /** Within 500m — the "who is actually with me" count for the map banner. */
       nearbyCount: buddies.filter((b) => b.distanceM != null && b.distanceM <= 500).length,
       markers: state.markers,
+      communityMarkers: state.communityMarkers,
+      trails: buildTrailLines(state.trails, trailUserIds, state.selfId),
       now: state.now,
     };
-  }, [state]);
+  }, [state, staleAfterMs]);
 }
 
 export function useBuddy(userId: string) {

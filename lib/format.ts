@@ -31,3 +31,18 @@ export function initials(name: string): string {
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
+
+/** Human-readable message from thrown Errors, Supabase errors, or unknown. */
+export function errorMessage(e: unknown, fallback = 'Something went wrong'): string {
+  if (typeof e === 'string' && e.trim()) return e.trim();
+  if (e instanceof Error && e.message.trim()) return e.message.trim();
+  if (e && typeof e === 'object') {
+    const msg = (e as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim()) return msg.trim();
+    const err = (e as { error?: unknown }).error;
+    if (typeof err === 'string' && err.trim()) return err.trim();
+    const details = (e as { details?: unknown }).details;
+    if (typeof details === 'string' && details.trim()) return details.trim();
+  }
+  return fallback;
+}

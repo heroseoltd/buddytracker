@@ -4,8 +4,10 @@ import { test } from 'node:test';
 import {
   bearingDeg,
   compassPoint,
+  destinationPoint,
   distanceM,
   formatDistance,
+  polylineEndBearingDeg,
   toLocalPlane,
 } from './bearing.ts';
 
@@ -32,6 +34,22 @@ test('distance is zero to yourself and symmetric', () => {
   const there = distanceM(SCAFELL_PIKE, GREAT_GABLE);
   const back = distanceM(GREAT_GABLE, SCAFELL_PIKE);
   assert.ok(Math.abs(there - back) < 1e-6, 'distance should be symmetric');
+});
+
+test('destinationPoint goes east ~100m', () => {
+  const origin = { lat: 54.45, lng: -3.21 };
+  const east = destinationPoint(origin, 90, 100);
+  assert.ok(Math.abs(distanceM(origin, east) - 100) < 1);
+  assert.ok(east.lng > origin.lng);
+  assert.ok(Math.abs(east.lat - origin.lat) < 0.0002);
+});
+
+test('destinationPoint north is look-ahead for heading-up 3D', () => {
+  const origin = { lat: 54.45, lng: -3.21 };
+  const ahead = destinationPoint(origin, 0, 110);
+  assert.ok(ahead.lat > origin.lat);
+  assert.ok(Math.abs(ahead.lng - origin.lng) < 0.0003);
+  assert.ok(Math.abs(distanceM(origin, ahead) - 110) < 1);
 });
 
 test('cardinal bearings come out on the nose', () => {
@@ -103,6 +121,19 @@ test('local plane orients east and north correctly', () => {
 
   assert.ok(northOf.north > 1000 && Math.abs(northOf.east) < 1, 'north should be +north');
   assert.ok(eastOf.east > 500 && Math.abs(eastOf.north) < 1, 'east should be +east');
+});
+
+test('polylineEndBearingDeg follows the last segment', () => {
+  const east = polylineEndBearingDeg([
+    [-3, 54],
+    [-2.999, 54],
+  ]);
+  assert.ok(east != null && Math.abs(east - 90) < 8, `east ${east}`);
+  const north = polylineEndBearingDeg([
+    [-3, 54],
+    [-3, 54.001],
+  ]);
+  assert.ok(north != null && (north < 8 || north > 352), `north ${north}`);
 });
 
 test('distances are rounded the way a walker reads them', () => {
