@@ -304,8 +304,18 @@ out of the pressure difference, with no reference needed, as long as both people
 the same air mass (two people on the same hill are):
 
 ```
-Δh ≈ (p_a − p_b) × 8.3 metres per hPa      (near sea level)
+h_other − h_self  ≈  (p_self − p_other) × 8.3 metres per hPa    (near sea level)
 ```
+
+Mind the direction. Pressure *falls* as you climb, so whoever is higher reports the
+*lower* pressure and the expression comes out positive. Writing it the other way round
+inverts every reading in the app, and the mistake stays invisible until someone walks
+uphill and the arrow points down. `altitudeDelta()` in `lib/altitude.ts` is the
+reference implementation and `lib/altitude.test.ts` pins the sign.
+
+The 8.3 figure is a linearisation of the hypsometric relation and drifts with height —
+roughly 8.3 m/hPa at sea level against about 10.5 m/hPa at 3000 m. Over the few hundred
+metres separating members of a walking party that is well inside sensor noise.
 
 So: store `pressure_hpa` whenever a barometer is present, and prefer a
 pressure-differential calculation for buddy-to-buddy altitude difference. Fall back to

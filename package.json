@@ -27,6 +27,7 @@
   "devDependencies": {
     "@types/node": "^26.2.0",
     "@types/react": "~19.2.2",
+    "playwright": "^1.65.1",
     "typescript": "~6.0.3"
   },
   "scripts": {
@@ -36,7 +37,8 @@
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
     "test": "node --test --experimental-strip-types lib/*.test.ts",
-    "test:db": "supabase/tests/run.sh"
+    "test:db": "supabase/tests/run.sh",
+    "test:ui": "e2e/run.sh"
   },
   "private": true
 }
