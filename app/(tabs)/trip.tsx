@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Pressable,
   ScrollView,
   Share,
@@ -70,6 +69,11 @@ import {
   type WatchLink,
 } from '@/lib/watchLinks';
 import { colors, radius, space, type } from '@/lib/theme';
+import { showDialog } from '@/lib/dialog';
+import { routeSummaryLine } from '@/lib/routeSummary';
+import { putRouteOnMap } from '@/lib/startTrip';
+import { formatPlanWhen, isPlanPast } from '@/lib/tripPlanModel';
+import { getTripPlans, loadTripPlans, subscribeTripPlans } from '@/lib/tripPlans';
 
 export default function TripScreen() {
   const router = useRouter();
@@ -93,6 +97,14 @@ export default function TripScreen() {
 
   const isOwner = self?.role === 'owner';
   const plannedTrips = savedTrips.filter((t) => t.kind !== 'completed');
+  const tripPlans = useSyncExternalStore(subscribeTripPlans, getTripPlans, getTripPlans);
+  const upcomingPlans = useMemo(
+    () => tripPlans.filter((p) => !isPlanPast(p, Date.now())).slice(0, 5),
+    [tripPlans]
+  );
+  useEffect(() => {
+    void loadTripPlans();
+  }, []);
   const completedTrips = savedTrips.filter((t) => t.kind === 'completed');
   const live = hasSupabaseConfig();
   const invitePayload = inviteDeepLink(party.inviteCode);
@@ -161,7 +173,7 @@ export default function TripScreen() {
 
   const onCreateWatch = async () => {
     if (!live) {
-      Alert.alert('Supabase required', 'Watch links need a live Supabase project.');
+      showDialog('Supabase required', 'Watch links need a live Supabase project.');
       return;
     }
     setWatchBusy(true);
@@ -207,7 +219,7 @@ export default function TripScreen() {
     try {
       await Share.share({ message: `Follow our trip on Trailmates:\n${url}`, url });
     } catch {
-      Alert.alert('Watch link', url);
+      showDialog('Watch link', url);
     }
   };
 
@@ -216,16 +228,16 @@ export default function TripScreen() {
     try {
       await Share.share({ message, url: invitePayload });
     } catch {
-      Alert.alert('Invite code', party.inviteCode);
+      showDialog('Invite code', party.inviteCode);
     }
   };
 
   const onCopyInviteCode = async () => {
     try {
       await Clipboard.setStringAsync(party.inviteCode);
-      Alert.alert('Copied', `Invite code ${party.inviteCode}`);
+      showDialog('Copied', `Invite code ${party.inviteCode}`);
     } catch {
-      Alert.alert('Invite code', party.inviteCode);
+      showDialog('Invite code', party.inviteCode);
     }
   };
 
@@ -233,11 +245,11 @@ export default function TripScreen() {
     const meetAt = briefMeetHm.trim() ? parseTodayHm(briefMeetHm) : null;
     const returnBy = briefReturnHm.trim() ? parseTodayHm(briefReturnHm) : null;
     if (briefMeetHm.trim() && meetAt == null) {
-      Alert.alert('Meet time', 'Use HH:MM (24-hour), e.g. 09:30');
+      showDialog('Meet time', 'Use HH:MM (24-hour), e.g. 09:30');
       return;
     }
     if (briefReturnHm.trim() && returnBy == null) {
-      Alert.alert('Return by', 'Use HH:MM (24-hour), e.g. 17:00');
+      showDialog('Return by', 'Use HH:MM (24-hour), e.g. 17:00');
       return;
     }
     setBriefBusy(true);
@@ -250,10 +262,10 @@ export default function TripScreen() {
     });
     setBriefBusy(false);
     if (!result.ok) {
-      Alert.alert('Trip brief', result.reason);
+      showDialog('Trip brief', result.reason);
       return;
     }
-    Alert.alert('Trip brief', 'Saved for everyone on this trip.');
+    showDialog('Trip brief', 'Saved for everyone on this trip.');
   };
 
   const flushContactWalks = async () => {
@@ -302,12 +314,12 @@ export default function TripScreen() {
   const onExportTrack = async () => {
     try {
       const result = await exportSelfTrackGpx();
-      Alert.alert(
+      showDialog(
         'Track exported',
         `${result.filename}\n${result.points} points — share or save from the system sheet.`
       );
     } catch (e) {
-      Alert.alert('Export GPX', e instanceof Error ? e.message : 'Could not export');
+      showDialog('Export GPX', e instanceof Error ? e.message : 'Could not export');
     }
   };
 
@@ -317,7 +329,7 @@ export default function TripScreen() {
       formatEndTripSummary(summary) +
       '\n\nThis walk is saved to Completed trips on this phone, then you leave the live party.';
 
-    Alert.alert(endTripTitle(summary), body, [
+    showDialog(endTripTitle(summary), body, [
       { text: 'Stay', style: 'cancel' },
       {
         text: 'Leave without saving',
@@ -334,7 +346,7 @@ export default function TripScreen() {
               await archiveCompletedTrip();
               await goToOnboarding(mode);
             } catch (e) {
-              Alert.alert(
+              showDialog(
                 'Could not save',
                 e instanceof Error ? e.message : 'Try again',
                 [
@@ -360,9 +372,9 @@ export default function TripScreen() {
     void (async () => {
       try {
         await archiveCompletedTrip();
-        Alert.alert('Saved', 'Snapshot stored under Completed trips on this phone.');
+        showDialog('Saved', 'Snapshot stored under Completed trips on this phone.');
       } catch (e) {
-        Alert.alert('Could not save', e instanceof Error ? e.message : 'Try again');
+        showDialog('Could not save', e instanceof Error ? e.message : 'Try again');
       }
     })();
   };
@@ -379,7 +391,7 @@ export default function TripScreen() {
       const xml = await res.text();
       const parsed = parseGpx(xml, asset.name ?? 'Imported route');
       if (!parsed) {
-        Alert.alert('GPX', 'Could not find a track or route in that file.');
+        showDialog('GPX', 'Could not find a track or route in that file.');
         return;
       }
       let track = parsed;
@@ -390,22 +402,22 @@ export default function TripScreen() {
       const dist = formatTripDistance(routeDistanceM(track.coordinates));
       const elevLabel = formatRouteElevation(routeElevationStats(track.elevations));
       const summary = elevLabel ? `${dist} · ${elevLabel}` : dist;
-      Alert.alert('GPX ready', `"${track.name}" · ${summary}`, [
+      showDialog('GPX ready', `"${track.name}" · ${summary}`, [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Save as planned route',
+          text: 'Save to Routes',
           onPress: () => {
             void saveTripFromTrack(track, { name: track.name }).then(() => {
-              Alert.alert('Saved', `"${track.name}" is in Planned routes.`);
+              showDialog('Saved', `"${track.name}" is in Routes.`);
             });
           },
         },
         {
-          text: 'Share with party',
+          text: 'Put on this trip’s map',
           onPress: () => {
             addGpxTrack(track);
             setGpxCount(getState().gpxTracks.length);
-            Alert.alert(
+            showDialog(
               'Shared',
               `${track.name} is on the party map${
                 hasSupabaseConfig() ? '' : ' (this device only)'
@@ -419,31 +431,57 @@ export default function TripScreen() {
             addGpxTrack(track);
             setGpxCount(getState().gpxTracks.length);
             void saveTripFromTrack(track, { name: track.name });
-            Alert.alert('Imported', `"${track.name}" saved and shared.`);
+            showDialog('Imported', `"${track.name}" saved and shared.`);
           },
         },
       ]);
     } catch (e) {
-      Alert.alert('GPX', e instanceof Error ? e.message : 'Import failed');
+      showDialog('GPX', e instanceof Error ? e.message : 'Import failed');
     }
   };
 
   const onAddSavedTripToParty = (trip: SavedTrip) => {
     if (trip.coordinates.length < 2) {
-      Alert.alert('Add to map', 'This entry has no track to overlay.');
+      showDialog('Add to map', 'This entry has no track to overlay.');
       return;
     }
     const track = savedTripToTrack(trip);
     addGpxTrack(track);
     setGpxCount(getState().gpxTracks.length);
-    Alert.alert(
+    showDialog(
       'Added to this trip',
       `"${trip.name}" · ${formatTripDistance(trip.distanceM)} is on the party map.`
     );
   };
 
+  /** Put a saved route on the map and start following it. */
+  const onWalkSavedTrip = (trip: SavedTrip) => {
+    if (trip.coordinates.length < 2) {
+      showDialog('Routes', 'This route has no line to follow.');
+      return;
+    }
+    const { followName } = putRouteOnMap(savedTripToTrack(trip));
+    setGpxCount(getState().gpxTracks.length);
+    router.push({ pathname: '/(tabs)/map', params: { follow: followName, t: String(Date.now()) } });
+  };
+
+  const onRouteMore = (trip: SavedTrip) => {
+    showDialog(trip.name, routeSummaryLine(trip), [
+      {
+        text: 'Plan a trip with this route',
+        onPress: () => router.push({ pathname: '/trip-plan', params: { routeId: trip.id } }),
+      },
+      { text: 'Edit the route', onPress: () => onEditSavedTrip(trip) },
+      { text: 'Rename', onPress: () => setRenameTrip(trip) },
+      { text: 'Export as a GPX file', onPress: () => onExportSavedTrip(trip) },
+      { text: 'Send to Garmin', onPress: () => onSendSavedTripToGarmin(trip) },
+      { text: 'Delete', style: 'destructive' as const, onPress: () => onRemoveSavedTrip(trip) },
+      { text: 'Cancel', style: 'cancel' as const },
+    ]);
+  };
+
   const onRemoveSavedTrip = (trip: SavedTrip) => {
-    Alert.alert('Remove?', `"${trip.name}"`, [
+    showDialog('Remove?', `"${trip.name}"`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',
@@ -460,7 +498,7 @@ export default function TripScreen() {
     const id = renameTrip.id;
     setRenameTrip(null);
     void renameSavedTrip(id, name).catch((e) => {
-      Alert.alert('Rename', e instanceof Error ? e.message : 'Could not rename');
+      showDialog('Rename', e instanceof Error ? e.message : 'Could not rename');
     });
   };
 
@@ -474,8 +512,8 @@ export default function TripScreen() {
 
   const onExportSavedTrip = (trip: SavedTrip) => {
     void exportSavedTripGpx(trip)
-      .then((r) => Alert.alert('Exported', `${r.filename} · ${r.points} points`))
-      .catch((e) => Alert.alert('Export', e instanceof Error ? e.message : 'Export failed'));
+      .then((r) => showDialog('Exported', `${r.filename} · ${r.points} points`))
+      .catch((e) => showDialog('Export', e instanceof Error ? e.message : 'Export failed'));
   };
 
   return (
@@ -489,12 +527,53 @@ export default function TripScreen() {
         onConfirm={onConfirmRenameTrip}
       />
       <ScrollView contentContainerStyle={styles.content}>
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Planned trips</Text>
+          {upcomingPlans.length === 0 ? (
+            <Text style={styles.rowSub}>
+              Set the day, the meeting place and the route ahead of time, then start it with one
+              tap when you get there.
+            </Text>
+          ) : (
+            upcomingPlans.map((plan) => {
+              const route = plannedTrips.find((r) => r.id === plan.routeId);
+              return (
+                <Pressable
+                  key={plan.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open plan ${plan.name}`}
+                  onPress={() => router.push({ pathname: '/trip-plan', params: { id: plan.id } })}
+                  style={({ pressed }) => [styles.planRow, pressed && styles.pressed]}
+                >
+                  <View style={styles.savedTripBody}>
+                    <Text style={styles.rowTitle} numberOfLines={1}>
+                      {plan.name || 'Walk'}
+                    </Text>
+                    <Text style={styles.rowSub} numberOfLines={1}>
+                      {[formatPlanWhen(plan.startAt, Date.now()), route ? routeSummaryLine(route) : 'No route']
+                        .join(' · ')}
+                    </Text>
+                  </View>
+                  <Text style={styles.linkAction}>Open</Text>
+                </Pressable>
+              );
+            })
+          )}
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push('/trip-plan')}
+            style={({ pressed }) => [styles.button, pressed && styles.pressed]}
+          >
+            <Text style={styles.buttonText}>Plan a trip</Text>
+          </Pressable>
+        </View>
+
         {!onTrip ? (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Not on a trip</Text>
             <Text style={styles.rowSub}>
-              Start or join when you want to share position with a group. The map, planned routes
-              and this phone’s track work without one.
+              Start or join a trip to share your position with a group. Planned trips, routes
+              and the map work without one.
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -535,8 +614,11 @@ export default function TripScreen() {
             <QRCode
               value={invitePayload}
               size={168}
-              backgroundColor={colors.surface}
-              color={colors.text}
+              // Dark on white with a quiet border: light-on-dark codes are
+              // not in the QR standard and many phone cameras will not read them.
+              backgroundColor="#FFFFFF"
+              color="#000000"
+              quietZone={12}
             />
           </View>
           <Text style={styles.rowSub}>QR opens Join with this code filled in.</Text>
@@ -712,7 +794,7 @@ export default function TripScreen() {
             onPress={onSaveLiveTrackToMyTrips}
             style={({ pressed }) => [styles.button, pressed && styles.pressed]}
           >
-            <Text style={styles.buttonText}>Save snapshot to Completed</Text>
+            <Text style={styles.buttonText}>Save a snapshot to History</Text>
           </Pressable>
         </View>
 
@@ -745,7 +827,7 @@ export default function TripScreen() {
               value={expedition}
               onValueChange={(v) => {
                 if (v) {
-                  Alert.alert(
+                  showDialog(
                     'Expedition mode',
                     'Slows GPS to save battery. Following a GPX route temporarily uses higher accuracy again.',
                     [
@@ -764,10 +846,12 @@ export default function TripScreen() {
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Planned routes</Text>
+          <Text style={styles.cardTitle}>Routes</Text>
           <Text style={styles.rowSub}>
-            Routes to follow later — plan, import, rename, edit, or export GPX. Garmin sends a
-            course to Connect / Explore for the watch. Add puts one on the current trip map.
+            Routes saved on this phone.{' '}
+            {onTrip
+              ? 'Using one puts it on everyone’s map.'
+              : 'Walk one on your own, or add it to a planned trip.'}
           </Text>
           <Pressable
             accessibilityRole="button"
@@ -778,7 +862,7 @@ export default function TripScreen() {
           </Pressable>
           {plannedTrips.length === 0 ? (
             <Text style={styles.rowSub}>
-              Nothing planned yet. Sketch a route here, from the start screen, or on the live map.
+              No routes yet. Plan one, or import a GPX file below.
             </Text>
           ) : (
             plannedTrips.map((trip) => (
@@ -806,45 +890,21 @@ export default function TripScreen() {
                 <View style={styles.savedTripActions}>
                   <Pressable
                     accessibilityRole="button"
-                    onPress={() => setRenameTrip(trip)}
-                    style={({ pressed }) => [styles.savedTripAction, pressed && styles.pressed]}
+                    accessibilityLabel={`Walk ${trip.name}`}
+                    onPress={() => onWalkSavedTrip(trip)}
+                    style={({ pressed }) => [styles.routeWalk, pressed && styles.pressed]}
                   >
-                    <Text style={styles.linkAction}>Rename</Text>
+                    <Text style={styles.routeWalkText}>
+                      {onTrip ? 'Use on this trip' : 'Walk it'}
+                    </Text>
                   </Pressable>
                   <Pressable
                     accessibilityRole="button"
-                    onPress={() => onEditSavedTrip(trip)}
-                    style={({ pressed }) => [styles.savedTripAction, pressed && styles.pressed]}
+                    accessibilityLabel={`More options for ${trip.name}`}
+                    onPress={() => onRouteMore(trip)}
+                    style={({ pressed }) => [styles.routeMore, pressed && styles.pressed]}
                   >
-                    <Text style={styles.linkAction}>Edit</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => onExportSavedTrip(trip)}
-                    style={({ pressed }) => [styles.savedTripAction, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.linkAction}>Export</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => onSendSavedTripToGarmin(trip)}
-                    style={({ pressed }) => [styles.savedTripAction, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.linkAction}>Garmin</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => onAddSavedTripToParty(trip)}
-                    style={({ pressed }) => [styles.savedTripAction, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.linkAction}>Add</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => onRemoveSavedTrip(trip)}
-                    hitSlop={8}
-                  >
-                    <Text style={styles.destructive}>Remove</Text>
+                    <Text style={styles.linkAction}>More</Text>
                   </Pressable>
                 </View>
               </View>
@@ -853,7 +913,7 @@ export default function TripScreen() {
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Completed trips</Text>
+          <Text style={styles.cardTitle}>History</Text>
           <Text style={styles.rowSub}>
             Walks you have ended — time, distance and ascent stay on this phone. Ending a live trip
             adds one here automatically.
@@ -929,7 +989,7 @@ export default function TripScreen() {
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Route overlay (GPX)</Text>
+          <Text style={styles.cardTitle}>Import a route (GPX file)</Text>
           <Text style={styles.rowSub}>
             Import a planned route or past track. Save to Planned routes, share with the party, or
             both — nothing is shared until you pick.
@@ -1082,7 +1142,7 @@ function showCompletedTripStats(trip: SavedTrip): void {
     trip.pingCount != null ? `${trip.pingCount} track points` : null,
     new Date(trip.savedAt).toLocaleString(),
   ].filter(Boolean);
-  Alert.alert(trip.name, lines.join('\n'));
+  showDialog(trip.name, lines.join('\n'));
 }
 
 function Stat({ label, value }: { label: string; value: string }) {
@@ -1206,6 +1266,30 @@ const styles = StyleSheet.create({
   },
   watchActions: { flexDirection: 'row', gap: space.lg },
   linkAction: { color: colors.accent, ...type.label },
+  planRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    minHeight: 52,
+    paddingVertical: space.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.line,
+  },
+  routeWalk: {
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingHorizontal: space.lg,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.accent,
+  },
+  routeWalkText: { color: colors.text, ...type.label, fontWeight: '700' },
+  routeMore: {
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingHorizontal: space.md,
+  },
   button: {
     backgroundColor: colors.surfaceRaised,
     borderWidth: 1,

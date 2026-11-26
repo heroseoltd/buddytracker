@@ -216,6 +216,7 @@ export function MapboxMap({
   gpxTracks = [],
   activeGpxTrackId = null,
   draftRoute = [],
+  draftStops,
   selectedDraftIndex = null,
   onPressDraftWaypoint,
   onPressMap,
@@ -237,6 +238,8 @@ export function MapboxMap({
   showPaths = true,
   showTopo = true,
   snapDraftTaps = false,
+  flyTo: flyToTarget = null,
+  hideSelf = false,
   style,
 }: PartyMapProps) {
   const cameraRef = useRef<Camera>(null);
@@ -372,6 +375,19 @@ export function MapboxMap({
       animationMode: 'flyTo',
     });
   }, [focusUserId, focusNonce, focusCoord, buddies, self, lockCamera]);
+
+  // A place the user asked for. Works while planning (lockCamera).
+  const flyNonce = flyToTarget?.nonce ?? null;
+  useEffect(() => {
+    if (!flyToTarget || !cameraRef.current) return;
+    cameraRef.current.setCamera({
+      centerCoordinate: [flyToTarget.lng, flyToTarget.lat],
+      zoomLevel: flyToTarget.zoom ?? 14,
+      animationDuration: 900,
+      animationMode: 'flyTo',
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flyNonce]);
 
   const prevTerrain3dRef = useRef(terrain3d);
   const prevFollowTerrainRef = useRef(terrain3d);
@@ -988,7 +1004,34 @@ export function MapboxMap({
           </ShapeSource>
         ) : null}
 
-        {draftRoute.map(([lng, lat], i) => {
+        {(draftStops ?? []).map(([lng, lat], i) => {
+          if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+          const selected = selectedDraftIndex === i;
+          return (
+            <MarkerView
+              key={`draft-stop-${i}`}
+              id={`draft-stop-${i}`}
+              coordinate={[lng, lat]}
+              allowOverlap
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={selected ? `Selected stop ${i + 1}` : `Stop ${i + 1}`}
+                hitSlop={10}
+                onPress={() => onPressDraftWaypoint?.(i)}
+                style={[
+                  styles.draftStop,
+                  i === 0 && styles.draftStopStart,
+                  selected && styles.draftStopSelected,
+                ]}
+              >
+                <Text style={styles.draftStopText}>{i + 1}</Text>
+              </Pressable>
+            </MarkerView>
+          );
+        })}
+
+        {(draftStops ? [] : draftRoute).map(([lng, lat], i) => {
           if (!draftPins.has(i) || !Number.isFinite(lng) || !Number.isFinite(lat)) return null;
           const selected = selectedDraftIndex === i;
           return (
@@ -1091,7 +1134,7 @@ export function MapboxMap({
           );
         })}
 
-        {self && Number.isFinite(self.lat) && Number.isFinite(self.lng) ? (
+        {self && !hideSelf && Number.isFinite(self.lat) && Number.isFinite(self.lng) ? (
           <MarkerView
             coordinate={[self.lng, self.lat]}
             anchor={terrain3d ? { x: 0.5, y: 0.5 } : { x: 0.5, y: 1 }}
@@ -1200,7 +1243,7 @@ export function MapboxMap({
           )}
         </View>
       ) : null}
-      {!self ? (
+      {!self && !hideSelf ? (
         <View style={styles.loadingBanner} pointerEvents="none">
           <Text style={styles.emptyText}>Getting GPS…</Text>
         </View>
@@ -1341,6 +1384,27 @@ const styles = StyleSheet.create({
     borderColor: '#fff',
     borderWidth: 3,
   },
+  /** Numbered planner stop: big enough to hit with a thumb. */
+  draftStop: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.routeIdle,
+    borderWidth: 2,
+    borderColor: colors.routeCasing,
+  },
+  draftStopStart: { backgroundColor: '#15803D' },
+  draftStopSelected: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: colors.accent,
+    borderColor: '#fff',
+    borderWidth: 3,
+  },
+  draftStopText: { color: '#fff', fontSize: 13, lineHeight: 16, fontWeight: '700' },
   navWp: {
     minWidth: 22,
     height: 22,

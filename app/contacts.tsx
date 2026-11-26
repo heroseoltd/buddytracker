@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Alert,
   Pressable,
   ScrollView,
   Share,
@@ -30,6 +29,7 @@ import {
   summarizeTrail,
 } from '@/lib/tripSummary';
 import { colors, radius, space, type } from '@/lib/theme';
+import { showDialog } from '@/lib/dialog';
 
 export default function ContactsScreen() {
   const state = useStore();
@@ -45,7 +45,7 @@ export default function ContactsScreen() {
 
   const onInvite = async (contact: SavedContact) => {
     if (!live) {
-      Alert.alert(
+      showDialog(
         'Start a trip first',
         'Invites go to the trip you are on. Start or join one, then come back here.'
       );
@@ -55,18 +55,18 @@ export default function ContactsScreen() {
       const { inviteContactToParty } = await import('@/lib/partyInvites');
       const result = await inviteContactToParty(contact.lastUserId);
       if (result.status === 'invited') {
-        Alert.alert(
+        showDialog(
           'Invite sent',
           `${contact.displayName} will see this trip invite in Trailmates (Profile → alerts).`
         );
         return;
       }
       if (result.status === 'already_member') {
-        Alert.alert('Invite', `${contact.displayName} is already on this trip.`);
+        showDialog('Invite', `${contact.displayName} is already on this trip.`);
         return;
       }
       if (result.status !== 'error') {
-        Alert.alert(
+        showDialog(
           'Invite',
           `Could not send in-app (${result.status.replace(/_/g, ' ')}). Sharing link instead.`
         );
@@ -76,7 +76,7 @@ export default function ContactsScreen() {
     try {
       await Share.share({ message });
     } catch {
-      Alert.alert('Invite', message);
+      showDialog('Invite', message);
     }
   };
 
@@ -85,7 +85,7 @@ export default function ContactsScreen() {
       await addContact(newName);
       setNewName('');
     } catch (e) {
-      Alert.alert('Contacts', e instanceof Error ? e.message : 'Could not add');
+      showDialog('Contacts', e instanceof Error ? e.message : 'Could not add');
     }
   };
 
@@ -121,7 +121,7 @@ export default function ContactsScreen() {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`Stats for ${c.displayName}`}
-                onPress={() => Alert.alert(c.displayName, contactDetailLines(c, liveWalk).join('\n'))}
+                onPress={() => showDialog(c.displayName, contactDetailLines(c, liveWalk).join('\n'))}
               >
                 <Text style={styles.rowTitle}>{c.displayName}</Text>
                 <Text style={styles.rowSub}>{contactStatsLine(c)}</Text>
@@ -154,7 +154,7 @@ export default function ContactsScreen() {
               <View style={styles.actions}>
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => Alert.alert(c.displayName, contactDetailLines(c, liveWalk).join('\n'))}
+                  onPress={() => showDialog(c.displayName, contactDetailLines(c, liveWalk).join('\n'))}
                 >
                   <Text style={styles.linkAction}>Stats</Text>
                 </Pressable>
@@ -165,7 +165,7 @@ export default function ContactsScreen() {
                   accessibilityRole="button"
                   accessibilityLabel={`Remove ${c.displayName}`}
                   onPress={() => {
-                    Alert.alert('Remove?', `"${c.displayName}"`, [
+                    showDialog('Remove?', `"${c.displayName}"`, [
                       { text: 'Cancel', style: 'cancel' },
                       {
                         text: 'Remove',

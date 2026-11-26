@@ -1,5 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Alert, Pressable, StyleSheet, Text } from 'react-native';
+import { Pressable, StyleSheet, Text } from 'react-native';
 
 import { hasMapboxToken } from '@/lib/mapbox';
 import {
@@ -13,30 +13,31 @@ import {
   type MapBasemap,
 } from '@/lib/mapStyle';
 import { colors, radius, type } from '@/lib/theme';
+import { showDialog } from '@/lib/dialog';
 
 const BASEMAPS: MapBasemap[] = ['outdoors', 'satellite', 'hybrid'];
 
 export function openMapLayersMenu() {
   const { basemap, terrain3d, paths, topo } = getMapStyle();
 
-  Alert.alert(
+  showDialog(
     'Map layers',
-    'Trailmates is our hiking map — woods, contours, dotted paths. Topo adds contours on satellite. 3D uses more battery.',
+    'Tap to switch a layer on or off. 3D terrain uses more battery.',
     [
       ...BASEMAPS.map((id) => ({
-        text: id === basemap ? `${BASEMAP_LABEL[id]} · on` : BASEMAP_LABEL[id],
+        text: id === basemap ? `✓ ${BASEMAP_LABEL[id]} map` : `${BASEMAP_LABEL[id]} map`,
         onPress: () => void setMapBasemap(id),
       })),
       {
-        text: topo ? 'Topo · on' : 'Topo · off',
+        text: topo ? '✓ Contours and woodland' : 'Contours and woodland',
         onPress: () => void setMapTopo(!topo),
       },
       {
-        text: paths ? 'Footpaths · on' : 'Footpaths · off',
+        text: paths ? '✓ Footpaths and tracks' : 'Footpaths and tracks',
         onPress: () => void setMapPaths(!paths),
       },
       {
-        text: terrain3d ? '3D terrain · on' : '3D terrain · off',
+        text: terrain3d ? '✓ 3D terrain' : '3D terrain',
         onPress: () => void setMapTerrain3d(!terrain3d),
       },
       { text: 'Cancel', style: 'cancel' as const },
@@ -64,7 +65,7 @@ export function Map3dButton() {
   );
 }
 
-export function MapLayersButton() {
+export function MapLayersButton({ caption }: { caption?: string } = {}) {
   const { basemap, terrain3d, paths, topo } = useMapStyle();
   const active = basemap !== 'outdoors' || terrain3d || !paths || !topo;
   if (!hasMapboxToken()) return null;
@@ -76,11 +77,13 @@ export function MapLayersButton() {
       onPress={openMapLayersMenu}
       style={({ pressed }) => [
         styles.fab,
+        caption ? styles.fabCaptioned : null,
         active && styles.fabActive,
         pressed && styles.pressed,
       ]}
     >
       <Ionicons name="layers" size={22} color={active ? colors.accent : colors.text} />
+      {caption ? <Text style={styles.caption}>{caption}</Text> : null}
     </Pressable>
   );
 }
@@ -97,6 +100,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   fabActive: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
+  /** Matches the labelled buttons on the main map. */
+  fabCaptioned: { width: 56, height: 54, borderRadius: 16 },
+  caption: {
+    color: colors.textSoft,
+    fontSize: 10,
+    lineHeight: 12,
+    fontWeight: '600',
+    includeFontPadding: false,
+  },
   pressed: { opacity: 0.75 },
   threeD: {
     ...type.label,

@@ -1,7 +1,6 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,25 +16,24 @@ import Svg, { Path } from 'react-native-svg';
 import { BrandMark } from '@/components/BrandMark';
 import { NameTripModal } from '@/components/NameTripModal';
 import { APP_DISCLAIMER, APP_NAME, APP_TAGLINE, brandColors } from '@/lib/brand';
+import { showDialog } from '@/lib/dialog';
+import { getMyNameSync, loadMyName, setMyName } from '@/lib/myName';
+import { routeSummaryLine } from '@/lib/routeSummary';
+import { getSavedTrips, loadSavedTrips, subscribeSavedTrips } from '@/lib/savedTrips';
+import { defaultTripName, startTrip } from '@/lib/startTrip';
 import { getState, isOnTrip, leaveParty, subscribe } from '@/lib/store';
 import { hasSupabaseConfig } from '@/lib/supabase';
 import { colors, radius, space, type } from '@/lib/theme';
-
-function defaultTripName(): string {
-  return `${new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} trip`;
-}
-
-function localDisplayName(): string {
-  const { selfId, memberships } = getState();
-  const name = memberships.find((m) => m.userId === selfId)?.displayName?.trim();
-  if (name && name !== 'You') return name.slice(0, 40);
-  return 'Host';
-}
+import { formatPlanWhen, isPlanPast } from '@/lib/tripPlanModel';
+import { getTripPlans, loadTripPlans, subscribeTripPlans } from '@/lib/tripPlans';
 
 /**
- * Home screen. Decorative layers are position:absolute with fixed SVG sizes —
- * never width/height 100% inside the flex tree (that ate the layout on device
- * and shoved Start / Join under the nav bar). CTAs sit in normal flow, opaque.
+ * Home. Three questions, top to bottom: are you going now, what have you got
+ * planned, and do you want to plan something.
+ *
+ * Decorative layers are position:absolute with fixed SVG sizes — never
+ * width/height 100% inside the flex tree (that ate the layout on device and
+ * shoved the buttons under the nav bar). Buttons sit in normal flow, opaque.
  */
 export default function OnboardingScreen() {
   const router = useRouter();
@@ -43,66 +41,70 @@ export default function OnboardingScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [naming, setNaming] = useState(false);
+  const [askingName, setAskingName] = useState(false);
   const onTrip = useSyncExternalStore(subscribe, isOnTrip, () => false);
   const liveName = useSyncExternalStore(
     subscribe,
     () => (isOnTrip() ? getState().party.name : ''),
     () => ''
   );
+  const plans = useSyncExternalStore(subscribeTripPlans, getTripPlans, getTripPlans);
+  const savedTrips = useSyncExternalStore(subscribeSavedTrips, getSavedTrips, getSavedTrips);
+  const now = Date.now();
+  const upcoming = useMemo(
+    () => plans.filter((p) => !isPlanPast(p, now)).slice(0, 4),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [plans]
+  );
+  const routeCount = useMemo(
+    () => savedTrips.filter((t) => t.kind !== 'completed').length,
+    [savedTrips]
+  );
+
+  useEffect(() => {
+    void loadTripPlans();
+    void loadSavedTrips();
+    void loadMyName();
+  }, []);
+
+  /** First trip on this phone: ask who you are before naming the trip. */
+  const beginNaming = () => {
+    if (getMyNameSync()) setNaming(true);
+    else setAskingName(true);
+  };
 
   const goToMap = () => router.replace('/(tabs)/map');
 
   const createAndEnter = async (partyName: string) => {
-    const name = partyName.trim() || defaultTripName();
     setError(null);
-    if (!hasSupabaseConfig()) {
-      const { enterFixtureDemo } = await import('@/lib/store');
-      enterFixtureDemo();
-      goToMap();
+    setBusy(true);
+    const result = await startTrip({ name: partyName });
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.reason);
       return;
     }
-    setBusy(true);
-    try {
-      await leaveParty();
-      const { ensureAnonSession, createPartyRemote } = await import('@/lib/supabase');
-      const { enterLiveParty } = await import('@/lib/store');
-      const userId = await ensureAnonSession();
-      const displayName = localDisplayName();
-      const { partyId, inviteCode } = await createPartyRemote(name, displayName);
-      enterLiveParty({
-        partyId,
-        inviteCode,
-        partyName: name,
-        userId,
-        displayName,
-        role: 'owner',
-      });
-      goToMap();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not create trip');
-    } finally {
-      setBusy(false);
-    }
+    goToMap();
   };
 
-  const startTrip = () => {
+  const startNow = () => {
     if (onTrip) {
-      Alert.alert(
+      showDialog(
         `Already on ${liveName || 'a trip'}`,
-        'Continue that trip, or leave it and start a new one.',
+        'Carry on with that trip, or leave it and start a new one.',
         [
           { text: 'Cancel', style: 'cancel' },
-          { text: 'Continue trip', onPress: goToMap },
-          { text: 'Leave & start new', onPress: () => setNaming(true) },
+          { text: 'Leave it and start new', onPress: beginNaming },
+          { text: 'Carry on', onPress: goToMap },
         ]
       );
       return;
     }
-    setNaming(true);
+    beginNaming();
   };
 
   const leaveCurrent = () => {
-    Alert.alert('Leave trip?', 'You can join another code after this.', [
+    showDialog('Leave this trip?', 'The others stop seeing your position. You can rejoin with the code.', [
       { text: 'Stay', style: 'cancel' },
       {
         text: 'Leave',
@@ -120,10 +122,24 @@ export default function OnboardingScreen() {
   return (
     <View style={styles.root}>
       <NameTripModal
+        visible={askingName}
+        title="What's your name?"
+        message="This is what the others see next to your pin on the map."
+        initialName=""
+        placeholder="Your name"
+        confirmLabel="Next"
+        onCancel={() => setAskingName(false)}
+        onConfirm={(name) => {
+          setAskingName(false);
+          void setMyName(name).then(() => setNaming(true));
+        }}
+      />
+      <NameTripModal
         visible={naming}
         title="Name this trip"
-        message="Only starts when you confirm. You can still open the map without a trip."
+        message="Starts now and shares your position with the people who join."
         initialName={defaultTripName()}
+        placeholder="Trip name"
         confirmLabel="Start trip"
         onCancel={() => setNaming(false)}
         onConfirm={(name) => {
@@ -168,121 +184,191 @@ export default function OnboardingScreen() {
             paddingBottom: Math.max(insets.bottom, space.xl) + space.lg,
           },
         ]}
-        bounces={false}
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.hero}>
-          <BrandMark size={72} />
+          <BrandMark size={56} />
           <Text style={styles.title}>{APP_NAME}</Text>
           <Text style={styles.strap}>{APP_TAGLINE}</Text>
         </View>
 
-        <View style={styles.actions}>
+        {/* 1. Going now */}
+        <View style={styles.section}>
           {onTrip ? (
-            <>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Continue trip ${liveName}`}
-                disabled={busy}
-                onPress={goToMap}
-                style={({ pressed }) => [styles.primary, pressed && styles.pressed]}
-              >
-                <Text style={styles.primaryText}>Continue trip</Text>
-              </Pressable>
-              {liveName ? (
-                <Text style={styles.liveHint}>This phone is still on {liveName}</Text>
-              ) : null}
-            </>
+            <View style={styles.liveCard}>
+              <View style={styles.liveDot} />
+              <View style={styles.flex}>
+                <Text style={styles.liveTitle} numberOfLines={1}>
+                  {liveName || 'Trip in progress'}
+                </Text>
+                <Text style={styles.liveSub}>You are on this trip now.</Text>
+              </View>
+            </View>
           ) : (
+            <Text style={styles.sectionTitle}>Going out now?</Text>
+          )}
+
+          {onTrip ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Open map without starting a trip"
+              accessibilityLabel={`Continue trip ${liveName}`}
               disabled={busy}
               onPress={goToMap}
               style={({ pressed }) => [styles.primary, pressed && styles.pressed]}
             >
-              <Text style={styles.primaryText}>Open map</Text>
+              <Ionicons name="map" size={20} color={brandColors.night} />
+              <Text style={styles.primaryText}>Continue trip</Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Start a trip now"
+              disabled={busy}
+              onPress={startNow}
+              style={({ pressed }) => [styles.primary, pressed && styles.pressed]}
+            >
+              {busy ? (
+                <ActivityIndicator color={brandColors.night} />
+              ) : (
+                <>
+                  <Ionicons name="play" size={20} color={brandColors.night} />
+                  <Text style={styles.primaryText}>Start a trip</Text>
+                </>
+              )}
             </Pressable>
           )}
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Start a trip"
-            disabled={busy}
-            onPress={() => void startTrip()}
-            style={({ pressed }) => [
-              onTrip ? styles.secondary : styles.secondary,
-              pressed && styles.pressed,
-            ]}
-          >
-            {busy && !onTrip ? (
-              <ActivityIndicator color={colors.text} />
-            ) : (
-              <Text style={styles.secondaryText}>
-                {onTrip ? 'Start a new trip' : 'Start a trip'}
-              </Text>
-            )}
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Scan QR to join a trip"
-            onPress={() => router.push('/onboarding/scan')}
-            style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}
-          >
-            <View style={styles.secondaryRow}>
-              <Ionicons name="qr-code-outline" size={22} color={colors.text} />
-              <Text style={styles.secondaryText}>Scan QR to join</Text>
-            </View>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Join with a code"
-            onPress={() => router.push('/onboarding/join')}
-            style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}
-          >
-            <Text style={styles.secondaryText}>Join with a code</Text>
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Plan a route"
-            onPress={() => router.push('/plan')}
-            style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}
-          >
-            <Text style={styles.secondaryText}>Plan a route</Text>
-          </Pressable>
-
+          <View style={styles.row}>
+            <Tile
+              icon="qr-code-outline"
+              label="Scan to join"
+              sub="Someone's QR code"
+              onPress={() => router.push('/onboarding/scan')}
+            />
+            <Tile
+              icon="keypad-outline"
+              label="Join with a code"
+              sub="Type the 8 letters"
+              onPress={() => router.push('/onboarding/join')}
+            />
+          </View>
           {onTrip ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Leave current trip"
               disabled={busy}
               onPress={leaveCurrent}
-              style={({ pressed }) => [styles.leave, pressed && styles.pressed]}
+              style={styles.leave}
+              hitSlop={8}
             >
-              <Text style={styles.leaveText}>Leave current trip</Text>
+              <Text style={styles.leaveText}>Leave this trip</Text>
             </Pressable>
           ) : null}
-
           {error ? <Text style={styles.error}>{error}</Text> : null}
-          {!hasSupabaseConfig() ? (
-            <Text style={styles.hint}>
-              Demo mode — no Supabase keys. Open map stays solo; Start a trip loads the Scafell
-              fixture party.
-            </Text>
-          ) : (
-            <Text style={styles.hint}>
-              You are not on a trip until you start or join one. The map, planned routes and My
-              trips work without sharing with a party.
-            </Text>
-          )}
         </View>
 
-        <Text style={styles.disclaimer}>{APP_DISCLAIMER}</Text>
+        {/* 2. Planned */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Planned trips</Text>
+          {upcoming.length === 0 ? (
+            <Text style={styles.empty}>
+              Nothing planned yet. Set the day, the meeting place and the route, then start it with
+              one tap when you get there.
+            </Text>
+          ) : (
+            upcoming.map((plan) => {
+              const route = savedTrips.find((t) => t.id === plan.routeId);
+              return (
+                <Pressable
+                  key={plan.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open plan ${plan.name}`}
+                  onPress={() => router.push({ pathname: '/trip-plan', params: { id: plan.id } })}
+                  style={({ pressed }) => [styles.planRow, pressed && styles.pressed]}
+                >
+                  <Ionicons name="calendar-outline" size={22} color={brandColors.teal} />
+                  <View style={styles.flex}>
+                    <Text style={styles.planName} numberOfLines={1}>
+                      {plan.name || 'Walk'}
+                    </Text>
+                    <Text style={styles.planMeta} numberOfLines={1}>
+                      {[formatPlanWhen(plan.startAt, now), route ? routeSummaryLine(route) : 'No route']
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={18} color={colors.textFaint} />
+                </Pressable>
+              );
+            })
+          )}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Plan a trip"
+            onPress={() => router.push('/trip-plan')}
+            style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}
+          >
+            <Ionicons name="add" size={20} color={colors.text} />
+            <Text style={styles.secondaryText}>Plan a trip</Text>
+          </Pressable>
+        </View>
+
+        {/* 3. Routes and the map */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Routes and map</Text>
+          <View style={styles.row}>
+            <Tile
+              icon="create-outline"
+              label="Plan a route"
+              sub={routeCount > 0 ? `${routeCount} saved` : 'Draw one on the map'}
+              onPress={() => router.push('/plan')}
+            />
+            <Tile
+              icon="map-outline"
+              label="Open the map"
+              sub="Just you, not shared"
+              onPress={goToMap}
+            />
+          </View>
+        </View>
+
+        <View style={styles.foot}>
+          {!hasSupabaseConfig() ? (
+            <Text style={styles.hint}>
+              Demo mode — no Supabase keys. “Start a trip” loads the Scafell example party.
+            </Text>
+          ) : null}
+          <Text style={styles.disclaimer}>{APP_DISCLAIMER}</Text>
+        </View>
       </ScrollView>
     </View>
+  );
+}
+
+function Tile({
+  icon,
+  label,
+  sub,
+  onPress,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  label: string;
+  sub: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
+    >
+      <Ionicons name={icon} size={22} color={colors.text} />
+      <Text style={styles.tileLabel}>{label}</Text>
+      <Text style={styles.tileSub} numberOfLines={1}>
+        {sub}
+      </Text>
+    </Pressable>
   );
 }
 
@@ -291,6 +377,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: brandColors.night,
   },
+  flex: { flex: 1 },
   trailWash: {
     position: 'absolute',
     top: 48,
@@ -300,65 +387,105 @@ const styles = StyleSheet.create({
   scrollContent: {
     flexGrow: 1,
     paddingHorizontal: space.xl,
-    justifyContent: 'space-between',
     gap: space.xl,
+    width: '100%',
+    maxWidth: 640,
+    alignSelf: 'center',
   },
   hero: {
-    gap: space.md,
-    paddingTop: space.xl,
+    gap: space.sm,
+    paddingTop: space.md,
   },
   title: {
     color: colors.text,
-    fontSize: 40,
-    lineHeight: 48,
+    fontSize: 34,
+    lineHeight: 42,
     fontWeight: '800',
-    letterSpacing: -1.4,
+    letterSpacing: -1.2,
     includeFontPadding: false,
   },
   strap: {
     color: colors.textSoft,
-    fontSize: 16,
-    lineHeight: 24,
-    maxWidth: 320,
+    fontSize: 15,
+    lineHeight: 22,
+    maxWidth: 340,
     includeFontPadding: false,
   },
-  actions: {
-    gap: space.md,
-  },
+  section: { gap: space.md },
+  sectionTitle: { color: colors.text, ...type.heading },
+  row: { flexDirection: 'row', gap: space.md },
   primary: {
+    flexDirection: 'row',
+    gap: space.sm,
     backgroundColor: brandColors.teal,
     borderRadius: radius.md,
     paddingVertical: space.lg,
     alignItems: 'center',
-    minHeight: 56,
+    minHeight: 58,
     justifyContent: 'center',
   },
-  primaryText: { color: brandColors.night, fontSize: 16, fontWeight: '700' },
+  primaryText: { color: brandColors.night, fontSize: 17, fontWeight: '800' },
   secondary: {
+    flexDirection: 'row',
+    gap: space.sm,
     borderWidth: 1,
     borderColor: colors.line,
-    backgroundColor: '#141A21',
+    backgroundColor: colors.surface,
     borderRadius: radius.md,
-    paddingVertical: space.lg,
     alignItems: 'center',
-    minHeight: 56,
+    minHeight: 52,
     justifyContent: 'center',
   },
-  secondaryRow: {
+  secondaryText: { color: colors.text, fontSize: 15, fontWeight: '600' },
+  tile: {
+    flex: 1,
+    gap: 2,
+    padding: space.md,
+    minHeight: 92,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    justifyContent: 'center',
+  },
+  tileLabel: { color: colors.text, fontSize: 15, lineHeight: 20, fontWeight: '600', marginTop: space.xs },
+  tileSub: { color: colors.textFaint, ...type.caption },
+  liveCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: space.sm,
+    gap: space.md,
+    padding: space.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: brandColors.teal,
   },
-  secondaryText: { color: colors.text, fontSize: 16, fontWeight: '600' },
+  liveDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: colors.ok },
+  liveTitle: { color: colors.text, ...type.heading },
+  liveSub: { color: colors.textSoft, ...type.label },
+  planRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    padding: space.md,
+    minHeight: 60,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  planName: { color: colors.text, ...type.heading },
+  planMeta: { color: colors.textSoft, ...type.label },
+  empty: { color: colors.textSoft, ...type.label },
   pressed: { opacity: 0.75 },
   error: { color: colors.danger, ...type.label },
   hint: { color: colors.textFaint, ...type.caption, lineHeight: 16 },
-  liveHint: { color: colors.textSoft, ...type.caption, lineHeight: 16, textAlign: 'center' },
   leave: {
     paddingVertical: space.sm,
     alignItems: 'center',
   },
   leaveText: { color: colors.textFaint, ...type.label },
+  foot: { gap: space.sm },
   disclaimer: {
     color: colors.textFaint,
     ...type.caption,

@@ -30,7 +30,13 @@ export type PartyMapProps = {
   activeGpxTrackId?: string | null;
   /** In-progress plan-route polyline ([lng, lat]). */
   draftRoute?: [number, number][];
-  /** Highlighted draft waypoint index while editing. */
+  /**
+   * The stops the planner route was built from ([lng, lat]). When given, the
+   * map draws one numbered pin per stop instead of a dot per line vertex, and
+   * selectedDraftIndex / onPressDraftWaypoint refer to stops.
+   */
+  draftStops?: [number, number][];
+  /** Highlighted draft waypoint (or stop) index while editing. */
   selectedDraftIndex?: number | null;
   /** Tap a draft waypoint marker. */
   onPressDraftWaypoint?: (index: number) => void;
@@ -78,6 +84,17 @@ export type PartyMapProps = {
    * footpaths, tracks). Ignored by the SVG stand-in.
    */
   snapDraftTaps?: boolean;
+  /**
+   * Move the camera to a place the user picked (search result, "my location").
+   * Unlike focusCoord this works while lockCamera is on, and only fires when
+   * `nonce` changes. Ignored by the SVG stand-in.
+   */
+  flyTo?: { lat: number; lng: number; zoom?: number; nonce: number } | null;
+  /**
+   * `self` is only a camera centre, not a real position: do not draw the
+   * "you" pin. Used when planning without a GPS fix.
+   */
+  hideSelf?: boolean;
   /** Required for the SVG stand-in. Ignored by the tiled Mapbox view. */
   size?: number;
   style?: StyleProp<ViewStyle>;

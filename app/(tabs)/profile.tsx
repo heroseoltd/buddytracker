@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Image,
   Pressable,
   ScrollView,
@@ -29,8 +28,10 @@ import {
   subscribePreferences,
 } from '@/lib/preferences';
 import { hasSupabaseConfig } from '@/lib/supabase';
-import { deleteMyData, resetDemo, updateMyProfile } from '@/lib/store';
+import { deleteMyData, isLiveParty, resetDemo, updateMyProfile } from '@/lib/store';
+import { describeSync, getLastServerOkAt, subscribeSyncHealth } from '@/lib/syncHealth';
 import { colors, radius, space, type } from '@/lib/theme';
+import { showDialog } from '@/lib/dialog';
 
 function backgroundLabel(status: string | null): { value: string; tone: 'ok' | 'warn' } {
   if (status == null) return { value: 'Checking…', tone: 'ok' };
@@ -43,6 +44,11 @@ function backgroundLabel(status: string | null): { value: string; tone: 'ok' | '
 export default function ProfileScreen() {
   const router = useRouter();
   const { party, self, isOnline, queuedWrites } = useParty();
+  const lastServerOkAt = useSyncExternalStore(subscribeSyncHealth, getLastServerOkAt, getLastServerOkAt);
+  // The demo party has a pretend signal switch; a live trip reports real contact.
+  const sync = hasSupabaseConfig()
+    ? describeSync({ live: isLiveParty(), queued: queuedWrites, lastOkAt: lastServerOkAt, now: Date.now() })
+    : { text: isOnline ? 'Up to date (demo)' : `${queuedWrites} waiting (demo)`, ok: isOnline };
   const { selfIsStale } = usePartyPositions();
   const [barometer, setBarometer] = useState<boolean | null>(getBarometerAvailable());
   const [bgStatus, setBgStatus] = useState<string | null>(null);
@@ -77,7 +83,7 @@ export default function ProfileScreen() {
 
   const onToggleExpedition = (value: boolean) => {
     if (value) {
-      Alert.alert(
+      showDialog(
         'Expedition mode',
         'Slows GPS to about every 2–3 minutes with lower accuracy to save battery. Buddies will see you update less often. Following a GPX route temporarily uses higher accuracy again.',
         [
@@ -93,7 +99,7 @@ export default function ProfileScreen() {
   const onPickAvatar = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert('Photos', 'Allow photo access to set a map icon.');
+      showDialog('Photos', 'Allow photo access to set a map icon.');
       return;
     }
     const result = await ImagePicker.launchImageLibraryAsync({
@@ -132,16 +138,16 @@ export default function ProfileScreen() {
       });
       if (saved.avatarUrl) setAvatarPreview(saved.avatarUrl);
       setEditName(saved.displayName);
-      Alert.alert('Saved', 'Name and map icon updated — check the map pin.');
+      showDialog('Saved', 'Name and map icon updated — check the map pin.');
     } catch (e) {
-      Alert.alert('Profile', errorMessage(e, 'Could not save profile'));
+      showDialog('Profile', errorMessage(e, 'Could not save profile'));
     } finally {
       setProfileBusy(false);
     }
   };
 
   const onDeleteData = () => {
-    Alert.alert(
+    showDialog(
       'Delete my data?',
       'Removes your memberships, positions, location history and messages. Cannot be undone.',
       [
@@ -153,7 +159,7 @@ export default function ProfileScreen() {
             void deleteMyData()
               .then(() => router.replace('/onboarding'))
               .catch((e) =>
-                Alert.alert('Delete failed', e instanceof Error ? e.message : 'Try again')
+                showDialog('Delete failed', e instanceof Error ? e.message : 'Try again')
               );
           },
         },
@@ -283,11 +289,7 @@ export default function ProfileScreen() {
           value={barometerLabel}
           tone={barometer == null ? 'ok' : barometerTone}
         />
-        <Row
-          label="Sync"
-          value={isOnline ? 'Up to date' : `${queuedWrites} waiting`}
-          tone={isOnline ? 'ok' : 'warn'}
-        />
+        <Row label="Sync" value={sync.text} tone={sync.ok ? 'ok' : 'warn'} />
         <Row
           label="Your last fix"
           value={selfIsStale ? 'Stale' : 'Current'}

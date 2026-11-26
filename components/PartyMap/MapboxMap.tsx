@@ -496,6 +496,7 @@ export function MapboxMap({
   gpxTracks = [],
   activeGpxTrackId = null,
   draftRoute = [],
+  draftStops,
   selectedDraftIndex = null,
   onPressDraftWaypoint,
   onPressMap,
@@ -517,6 +518,8 @@ export function MapboxMap({
   showPaths = true,
   showTopo = true,
   snapDraftTaps = false,
+  flyTo: flyToTarget = null,
+  hideSelf = false,
   style,
 }: PartyMapProps) {
   const hostRef = useRef<View>(null);
@@ -756,6 +759,21 @@ export function MapboxMap({
     if (!target) return;
     flyTo(target.lng, target.lat);
   }, [focusUserId, focusNonce, focusCoord, buddies, self, lockCamera]);
+
+  // A place the user asked for. Works while planning (lockCamera).
+  const flyNonce = flyToTarget?.nonce ?? null;
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !flyToTarget) return;
+    const { lat, lng, zoom } = flyToTarget;
+    const go = () => {
+      map.flyTo({ center: [lng, lat], zoom: zoom ?? 14, duration: 900 });
+      didFitRef.current = true;
+    };
+    if (map.isStyleLoaded()) go();
+    else map.once('load', go);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flyNonce]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1028,16 +1046,30 @@ export function MapboxMap({
       );
     }
 
-    draftRoute.forEach(([lng, lat], i) => {
+    (draftStops ?? draftRoute).forEach(([lng, lat], i) => {
       const selected = selectedDraftIndex === i;
       const el = document.createElement('button');
       el.type = 'button';
-      el.setAttribute('aria-label', selected ? `Selected waypoint ${i + 1}` : `Waypoint ${i + 1}`);
-      el.style.width = selected ? '16px' : '12px';
-      el.style.height = selected ? '16px' : '12px';
-      el.style.borderRadius = '999px';
-      el.style.border = selected ? '3px solid #fff' : `2px solid ${colors.routeCasing}`;
-      el.style.background = selected ? colors.accent : colors.route;
+      if (draftStops) {
+        // Numbered stop pins: big enough to hit with a thumb.
+        el.setAttribute('aria-label', selected ? `Selected stop ${i + 1}` : `Stop ${i + 1}`);
+        el.textContent = String(i + 1);
+        el.style.width = selected ? '32px' : '26px';
+        el.style.height = selected ? '32px' : '26px';
+        el.style.color = '#fff';
+        el.style.font = '700 13px system-ui, sans-serif';
+        el.style.lineHeight = '1';
+        el.style.borderRadius = '999px';
+        el.style.border = selected ? '3px solid #fff' : `2px solid ${colors.routeCasing}`;
+        el.style.background = selected ? colors.accent : i === 0 ? '#15803D' : colors.routeIdle;
+      } else {
+        el.setAttribute('aria-label', selected ? `Selected waypoint ${i + 1}` : `Waypoint ${i + 1}`);
+        el.style.width = selected ? '16px' : '12px';
+        el.style.height = selected ? '16px' : '12px';
+        el.style.borderRadius = '999px';
+        el.style.border = selected ? '3px solid #fff' : `2px solid ${colors.routeCasing}`;
+        el.style.background = selected ? colors.accent : colors.route;
+      }
       el.style.padding = '0';
       el.style.cursor = 'pointer';
       el.addEventListener('click', (e) => {
@@ -1049,7 +1081,7 @@ export function MapboxMap({
       );
     });
 
-    markersRef.current.push(
+    if (!hideSelf) markersRef.current.push(
       new mapboxgl.Marker({
         element: pinElement({
           label: initials(selfDisplayName ?? 'You'),

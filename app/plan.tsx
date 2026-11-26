@@ -1,10 +1,22 @@
 /**
- * Solo route planner — no live party, camera stays free for sketching.
- * Saves into My trips for use on a later trip. Pass ?tripId= to edit one.
+ * Route planner. Search for a place, tap the map, and the route follows paths
+ * from stop to stop. Saves into Routes; from there it can be walked now or
+ * attached to a planned trip.
+ *
+ * Params: ?tripId= edits a saved route. ?planId= returns the saved route to
+ * the trip plan that asked for one.
  */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  ActivityIndicator,
+  Keyboard,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import * as Location from 'expo-location';
@@ -14,17 +26,16 @@ import { ElevationChart } from '@/components/ElevationChart';
 import { NameTripModal } from '@/components/NameTripModal';
 import { PartyMap } from '@/components/PartyMap';
 import { MapLayersButton, Map3dButton } from '@/components/MapLayersButton';
+import { showDialog } from '@/lib/dialog';
+import { lookupElevations } from '@/lib/elevationLookup';
+import { promptSendRouteToGarmin } from '@/lib/exportGpx';
 import {
-  formatRouteElevation,
   plannedElevationProfile,
   routeDistanceM,
   routeElevationStats,
   simplifyPolyline,
   trackFromCoordinates,
-  type GpxTrack,
 } from '@/lib/gpx';
-import { lookupElevations } from '@/lib/elevationLookup';
-import { promptSendRouteToGarmin } from '@/lib/exportGpx';
 import {
   getLastKnownFixSync,
   loadLastKnownFix,
@@ -32,29 +43,51 @@ import {
   type LastKnownFix,
 } from '@/lib/lastKnownLocation';
 import { hasMapboxToken } from '@/lib/mapbox';
-import { matchWalkingRoute, placeSnappedWaypoint, SNAP_EDIT_EPSILON_M, SNAP_EDIT_MAX } from '@/lib/mapMatch';
+import { routeLeg, snapTapToFootpath } from '@/lib/mapMatch';
+import { searchPlaces, type PlaceResult } from '@/lib/placeSearch';
+import { getPlanSnapToPaths, setPlanSnapToPaths, subscribePreferences } from '@/lib/preferences';
 import {
-  closeLoopPlanSketch,
-  doubleBackPlanSketch,
-  isPlanLoopClosed,
-  reversePlanSketch,
-} from '@/lib/planShape';
-import { useMapStyle } from '@/lib/mapStyle';
-import {
-  getPlanSnapToPaths,
-  setPlanSnapToPaths,
-  subscribePreferences,
-} from '@/lib/preferences';
+  EMPTY_PLAN,
+  addStop,
+  closeLoop,
+  isLoopClosed,
+  moveStop,
+  outAndBackPlan,
+  planCoordinates,
+  planFromTrack,
+  removeLastStop,
+  removeStop,
+  reroutePlan,
+  reversePlan,
+  straightLegMetres,
+  straightRouter,
+  type LegRouter,
+  type LngLat,
+  type RoutePlan,
+} from '@/lib/routePlan';
 import {
   loadSavedTrips,
   saveTripFromTrack,
+  savedTripToTrack,
   updateSavedTrip,
 } from '@/lib/savedTrips';
-import { getState } from '@/lib/store';
-import { formatTripDistance } from '@/lib/tripSummary';
-import { polylineEndBearingDeg } from '@/lib/bearing';
+import { putRouteOnMap } from '@/lib/startTrip';
+import { getState, isOnTrip } from '@/lib/store';
 import { colors, radius, space, type } from '@/lib/theme';
+import { getTripPlan, loadTripPlans, saveTripPlan } from '@/lib/tripPlans';
+import { formatTripDistance } from '@/lib/tripSummary';
+import { estimateWalkMinutes, formatWalkTime } from '@/lib/walkTime';
 import type { Position } from '@/types/party';
+
+/** Somewhere to point the camera when there is no GPS and no history. */
+const BRITAIN = { lat: 54.4, lng: -3.3, zoom: 5.6 };
+/** A saved route keeps at most this many points; more adds nothing on a hill. */
+const SAVE_MAX_POINTS = 700;
+
+const pathRouter: LegRouter = async (a, b) => {
+  const leg = await routeLeg(a, b);
+  return { coordinates: leg.coordinates, routed: leg.routed, offPathM: leg.offPathM };
+};
 
 function positionFromFix(fix: {
   lat: number;
@@ -80,21 +113,25 @@ function positionFromFix(fix: {
   };
 }
 
+/**
+ * Camera centre when there is no position at all. One object for the life of
+ * the app: the map treats a new `self` object as a move and re-centres.
+ */
+const PLACEHOLDER_SELF: Position = positionFromFix({ lat: BRITAIN.lat, lng: BRITAIN.lng, recordedAt: 0 });
+
 /** Old hard-coded Scafell seed — ignore if still sitting in last-known storage. */
 function isStaleDemoHill(lat: number, lng: number): boolean {
   return Math.abs(lat - 54.4542) < 0.08 && Math.abs(lng - -3.2119) < 0.08;
 }
 
-/** Prefer live party GPS, then last-known — never a hard-coded hill. */
+/** Prefer live GPS, then last-known — never a made-up position. */
 function plannerSelfOrNull(): Position | null {
   const live = getState().positions[getState().selfId];
   if (live && Number.isFinite(live.lat) && Number.isFinite(live.lng)) {
     if (!isStaleDemoHill(live.lat, live.lng)) return live;
   }
   const cached = getLastKnownFixSync();
-  if (cached && !isStaleDemoHill(cached.lat, cached.lng)) {
-    return positionFromFix(cached);
-  }
+  if (cached && !isStaleDemoHill(cached.lat, cached.lng)) return positionFromFix(cached);
   return null;
 }
 
@@ -104,38 +141,41 @@ function paramId(raw: string | string[] | undefined): string | null {
   return null;
 }
 
-function showPlanHelp(opts: { editing: boolean; snap: boolean; terrain3d: boolean }) {
-  const bits = [
-    'Tap the map to add a waypoint. Tap a pin to select it, then tap the map to move it or use Delete.',
-    'Shape: reverse direction, double back the same way, or close a loop to the start.',
-    opts.editing
-      ? 'Save updates this My trips entry on this phone. Area elevation is approximate.'
-      : opts.snap
-        ? 'Snap is on: taps land on nearby paths. Turn Snap off for exact placement. Refit rematches the whole line.'
-        : 'Freehand: taps land where you tap. Turn Snap on to follow paths.',
-  ];
-  if (opts.terrain3d) {
-    bits.push(
-      '3D: tap the compass on the left for rotate, tilt and zoom. Long-press the hub for north-up.'
-    );
-  }
-  Alert.alert('Plan a route', bits.join('\n\n'));
+function placeIcon(kind: string): keyof typeof Ionicons.glyphMap {
+  if (kind === 'Summit' || kind === 'Col' || kind === 'Ridge' || kind === 'Mountains') return 'triangle-outline';
+  if (kind === 'Car park') return 'car-outline';
+  if (kind === 'Lake or tarn' || kind === 'Waterfall') return 'water-outline';
+  if (kind === 'Pub') return 'beer-outline';
+  if (kind === 'Café') return 'cafe-outline';
+  if (kind === 'Town' || kind === 'Village' || kind === 'City' || kind === 'Hamlet') return 'business-outline';
+  if (kind === 'Station') return 'train-outline';
+  if (kind === 'Campsite' || kind === 'Hut' || kind === 'Bothy' || kind === 'Hostel') return 'bonfire-outline';
+  return 'location-outline';
+}
+
+function showPlanHelp() {
+  showDialog(
+    'How to plan a route',
+    [
+      '1. Search for where you want to walk, or move the map there.',
+      '2. Tap the map to set your start, then tap each place you want to go. The route follows paths between your taps.',
+      '3. Tap a numbered stop to move or delete it.',
+      '4. Save it. You can then walk it now or add it to a planned trip.',
+      '',
+      'Where no mapped path is found the line is drawn straight, and the planner tells you. Times are estimates for a steady pace with no stops.',
+    ].join('\n')
+  );
 }
 
 export default function PlanRouteScreen() {
   const router = useRouter();
   const navigation = useNavigation();
-  const params = useLocalSearchParams<{ tripId?: string }>();
+  const params = useLocalSearchParams<{ tripId?: string; planId?: string }>();
   const editingId = paramId(params.tripId);
+  const forPlanId = paramId(params.planId);
   const insets = useSafeAreaInsets();
-  const { height: windowHeight } = useWindowDimensions();
   const tiled = hasMapboxToken();
-  const { terrain3d } = useMapStyle();
-  const snapToPaths = useSyncExternalStore(
-    subscribePreferences,
-    getPlanSnapToPaths,
-    getPlanSnapToPaths
-  );
+  const followPaths = useSyncExternalStore(subscribePreferences, getPlanSnapToPaths, getPlanSnapToPaths);
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -144,52 +184,70 @@ export default function PlanRouteScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="How to plan a route"
-          onPress={() =>
-            showPlanHelp({
-              editing: editingId != null,
-              snap: snapToPaths,
-              terrain3d,
-            })
-          }
+          onPress={showPlanHelp}
           hitSlop={8}
           style={{ paddingHorizontal: space.md }}
         >
-          <Ionicons name="help-circle-outline" size={22} color={colors.textSoft} />
+          <Ionicons name="help-circle-outline" size={24} color={colors.textSoft} />
         </Pressable>
       ),
     });
-  }, [navigation, editingId, snapToPaths, terrain3d]);
+  }, [navigation, editingId]);
+
   const [self, setSelf] = useState<Position | null>(() => plannerSelfOrNull());
-  const [locating, setLocating] = useState(() => plannerSelfOrNull() == null && !editingId);
-  const [waypoints, setWaypoints] = useState<[number, number][]>([]);
-  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [locating, setLocating] = useState(() => plannerSelfOrNull() == null);
+  const [plan, setPlan] = useState<RoutePlan>(EMPTY_PLAN);
+  const planRef = useRef(plan);
+  const [selected, setSelected] = useState<number | null>(null);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const [working, setWorking] = useState(0);
   const [elevations, setElevations] = useState<(number | null)[] | null>(null);
   const [elevLoading, setElevLoading] = useState(false);
-  const [snapping, setSnapping] = useState(false);
   const [routeName, setRouteName] = useState('');
   const [loadedEdit, setLoadedEdit] = useState(!editingId);
-  const [nameModal, setNameModal] = useState<{
-    track: GpxTrack;
-    summary: string;
-    defaultName: string;
-  } | null>(null);
+  const [nameModal, setNameModal] = useState<{ summary: string; defaultName: string } | null>(null);
   const [chartWidth, setChartWidth] = useState(0);
-  const waypointsRef = useRef(waypoints);
-  waypointsRef.current = waypoints;
-  const selectedIndexRef = useRef(selectedIndex);
-  selectedIndexRef.current = selectedIndex;
-  /** User taps kept across snap-to-path densify, so nav can still number 1, 2, Finish. */
-  const sketchStopsRef = useRef<[number, number][] | null>(null);
-  const placeLock = useRef(Promise.resolve());
+  const [flyTo, setFlyTo] = useState<{ lat: number; lng: number; zoom?: number; nonce: number } | null>(
+    () => (plannerSelfOrNull() ? null : { ...BRITAIN, nonce: 1 })
+  );
 
-  const captureSketchStopsIfSparse = (pts: [number, number][]) => {
-    if (pts.length >= 2 && pts.length <= 16) {
-      sketchStopsRef.current = pts.map((p) => [p[0], p[1]] as [number, number]);
-    } else if (pts.length < 2) {
-      sketchStopsRef.current = null;
-    }
-  };
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<PlaceResult[]>([]);
+  const [searchState, setSearchState] = useState<'idle' | 'loading' | 'empty' | 'error'>('idle');
+  const [searchOpen, setSearchOpen] = useState(false);
+  /** A search result the user picked, offered as a one-tap start or next stop. */
+  const [picked, setPicked] = useState<PlaceResult | null>(null);
+  /** The last place searched for: a better default route name than a date. */
+  const [nameHint, setNameHint] = useState('');
 
+  const commit = useCallback((next: RoutePlan) => {
+    planRef.current = next;
+    setPlan(next);
+  }, []);
+
+  /** Route edits run one at a time, in the order the user made them. */
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const enqueue = useCallback(
+    (op: (current: RoutePlan) => Promise<RoutePlan>) => {
+      setWorking((n) => n + 1);
+      queue.current = queue.current
+        .then(async () => {
+          commit(await op(planRef.current));
+        })
+        .catch((e) => console.warn('route edit failed', e))
+        .finally(() => setWorking((n) => n - 1));
+    },
+    [commit]
+  );
+
+  const activeRouter = followPaths && tiled ? pathRouter : straightRouter;
+  const routerRef = useRef(activeRouter);
+  routerRef.current = activeRouter;
+  const followPathsRef = useRef(followPaths && tiled);
+  followPathsRef.current = followPaths && tiled;
+
+  // GPS: centre on the user when we can, without making them wait for it.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -200,14 +258,9 @@ export default function PlanRouteScreen() {
         setSelf(fromCache);
         setLocating(false);
       }
-
-      // Fresh device fix so Plan from the home screen isn't stuck on an old seed.
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
-        if (cancelled || status !== 'granted') {
-          setLocating(false);
-          return;
-        }
+        if (cancelled || status !== 'granted') return;
         const current = await Location.getCurrentPositionAsync({
           accuracy: Location.Accuracy.Balanced,
         });
@@ -224,10 +277,14 @@ export default function PlanRouteScreen() {
           recordedAt: current.timestamp,
         };
         await saveLastKnownFix(fix);
-        // Editing a saved trip keeps the route-start centre; otherwise use device GPS.
-        if (!editingId) setSelf(positionFromFix(fix));
+        setSelf(positionFromFix(fix));
+        // First fix on a map that opened over the whole country: go there,
+        // unless the user has already started drawing somewhere else.
+        if (!fromCache && !editingId && planRef.current.stops.length === 0) {
+          setFlyTo({ lat: fix.lat, lng: fix.lng, zoom: 13.5, nonce: Date.now() });
+        }
       } catch {
-        // keep cache / waiting UI
+        // No fix is fine: search and the map still work.
       } finally {
         if (!cancelled) setLocating(false);
       }
@@ -237,6 +294,7 @@ export default function PlanRouteScreen() {
     };
   }, [editingId]);
 
+  // Editing: rebuild the stops and legs from the saved line.
   useEffect(() => {
     if (!editingId) {
       setLoadedEdit(true);
@@ -247,550 +305,738 @@ export default function PlanRouteScreen() {
       if (cancelled) return;
       const trip = trips.find((t) => t.id === editingId);
       if (!trip) {
-        Alert.alert('My trips', 'That saved route was not found.');
+        showDialog('Routes', 'That saved route was not found.');
         setLoadedEdit(true);
-        setLocating(false);
         return;
       }
-      // Dense snapped saves stay editable, but keep more of the path than a sketch.
-      const editable =
-        trip.coordinates.length > SNAP_EDIT_MAX
-          ? simplifyPolyline(trip.coordinates, {
-              epsilonM: SNAP_EDIT_EPSILON_M,
-              maxPoints: SNAP_EDIT_MAX,
-            })
-          : trip.coordinates;
-      setWaypoints(editable);
-      sketchStopsRef.current =
-        trip.controlPoints && trip.controlPoints.length >= 2
-          ? trip.controlPoints.map((p) => [p[0], p[1]] as [number, number])
-          : editable.length <= 16
-            ? editable.map((p) => [p[0], p[1]] as [number, number])
-            : null;
-      setElevations(null);
-      setSelectedIndex(null);
+      const rebuilt = planFromTrack(trip.coordinates as LngLat[], trip.controlPoints as LngLat[] | undefined);
+      commit(rebuilt);
+      setElevations(
+        trip.elevations && trip.elevations.length === planCoordinates(rebuilt).length
+          ? trip.elevations
+          : null
+      );
       setRouteName(trip.name);
       const start = trip.coordinates[0];
-      if (start) {
-        setSelf(
-          positionFromFix({
-            lat: start[1],
-            lng: start[0],
-            recordedAt: Date.now(),
-          })
-        );
-      }
-      setLocating(false);
+      if (start) setFlyTo({ lat: start[1], lng: start[0], zoom: 13, nonce: Date.now() });
       setLoadedEdit(true);
     });
     return () => {
       cancelled = true;
     };
-  }, [editingId]);
+  }, [editingId, commit]);
 
-  const distanceM = useMemo(
-    () => (waypoints.length >= 2 ? routeDistanceM(waypoints) : 0),
-    [waypoints]
+  const coords = useMemo(() => planCoordinates(plan), [plan]);
+  const distanceM = useMemo(() => (coords.length >= 2 ? routeDistanceM(coords) : 0), [coords]);
+  const elevStats = useMemo(
+    () => (elevations && elevations.length === coords.length ? routeElevationStats(elevations) : null),
+    [elevations, coords.length]
   );
-  const puckSelf = useMemo(() => {
-    if (!self) return null;
-    const heading = polylineEndBearingDeg(waypoints);
-    if (heading == null) return self;
-    return { ...self, heading };
-  }, [self, waypoints]);
-  const elevLabel = useMemo(() => {
-    if (!elevations || elevations.length !== waypoints.length) return null;
-    return formatRouteElevation(routeElevationStats(elevations));
-  }, [elevations, waypoints.length]);
-
+  const minutes = useMemo(
+    () =>
+      estimateWalkMinutes({
+        distanceM,
+        ascentM: elevStats?.gainM ?? null,
+        descentM: elevStats?.lossM ?? null,
+      }),
+    [distanceM, elevStats]
+  );
   const elevProfile = useMemo(
-    () => plannedElevationProfile(waypoints, elevations ?? undefined),
-    [waypoints, elevations]
+    () => plannedElevationProfile(coords, elevations && elevations.length === coords.length ? elevations : undefined),
+    [coords, elevations]
   );
+  const straightM = useMemo(() => straightLegMetres(plan), [plan]);
+  const loopClosed = useMemo(() => isLoopClosed(plan), [plan]);
+  const busy = working > 0;
 
+  // Heights for the line, a moment after it stops changing.
   useEffect(() => {
     if (!loadedEdit) return;
-    if (waypoints.length < 2) {
+    if (coords.length < 2) {
       setElevations(null);
       setElevLoading(false);
       return;
     }
-    // Don't wipe elevations we just loaded for an edit until waypoints change.
+    if (elevations && elevations.length === coords.length) return;
     let cancelled = false;
     setElevLoading(true);
     const timer = setTimeout(() => {
-      void lookupElevations(waypoints).then((elev) => {
+      void lookupElevations(coords).then((elev) => {
         if (cancelled) return;
         setElevations(elev);
         setElevLoading(false);
       });
-    }, 450);
+    }, 500);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [waypoints, loadedEdit]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coords, loadedEdit]);
+
+  /** Add a stop: shown at once as a straight line, then redrawn along paths. */
+  const addStopAt = useCallback(
+    (tap: LngLat) => {
+      enqueue(async (current) => {
+        const pt = followPathsRef.current ? await snapTapToFootpath(tap) : tap;
+        const quick = await addStop(current, pt, straightRouter);
+        if (quick === current) return current;
+        if (!followPathsRef.current || quick.legs.length === 0) return quick;
+        commit(quick);
+        return addStop(current, pt, routerRef.current);
+      });
+      setElevations(null);
+    },
+    [enqueue, commit]
+  );
 
   const onPressMap = (lat: number, lng: number) => {
-    if (snapping) return;
-    const tap: [number, number] = [lng, lat];
-    if (!snapToPaths) {
-      if (selectedIndex != null) {
-        setWaypoints((pts) => {
-          const next = pts.map((p, i) => (i === selectedIndex ? tap : p));
-          captureSketchStopsIfSparse(next);
-          return next;
-        });
-        return;
-      }
-      setWaypoints((pts) => {
-        const next = [...pts, tap];
-        captureSketchStopsIfSparse(next);
-        return next;
+    setSearchOpen(false);
+    Keyboard.dismiss();
+    const tap: LngLat = [lng, lat];
+    const moving = selectedRef.current;
+    if (moving != null) {
+      setSelected(null);
+      enqueue(async (current) => {
+        const pt = followPathsRef.current ? await snapTapToFootpath(tap) : tap;
+        return moveStop(current, moving, pt, routerRef.current);
       });
+      setElevations(null);
       return;
     }
-    placeLock.current = placeLock.current
-      .then(async () => {
-        const from = waypointsRef.current;
-        const replaceIndex = selectedIndexRef.current;
-        const replacing =
-          replaceIndex != null && replaceIndex >= 0 && replaceIndex < from.length;
-        const optimistic = replacing
-          ? from.map((p, i) => (i === replaceIndex ? tap : p))
-          : [...from, tap];
-        waypointsRef.current = optimistic;
-        setWaypoints(optimistic);
-        const next = await placeSnappedWaypoint(
-          from,
-          tap,
-          replacing ? replaceIndex : undefined
-        );
-        waypointsRef.current = next;
-        setWaypoints(next);
-        captureSketchStopsIfSparse(next);
-      })
-      .catch(() => {});
+    addStopAt(tap);
   };
 
-  const onPressDraftWaypoint = (index: number) => {
-    setSelectedIndex((cur) => (cur === index ? null : index));
+  const onPressStop = (index: number) => {
+    setSelected((cur) => (cur === index ? null : index));
   };
 
   const deleteSelected = () => {
-    if (selectedIndex == null) return;
-    setWaypoints((pts) => {
-      const next = pts.filter((_, i) => i !== selectedIndex);
-      captureSketchStopsIfSparse(next);
-      return next;
-    });
-    setSelectedIndex(null);
+    const index = selected;
+    if (index == null) return;
+    setSelected(null);
+    enqueue((current) => removeStop(current, index, routerRef.current));
+    setElevations(null);
   };
 
-  const rematchRoute = async (opts?: { quietIfShort?: boolean }) => {
-    if (waypoints.length < 2) {
-      if (!opts?.quietIfShort) {
-        Alert.alert('Snap to paths', 'Tap at least two points first.');
-      }
-      return;
-    }
-    if (!hasMapboxToken()) {
-      Alert.alert('Snap to paths', 'Needs a Mapbox token and a network connection.');
-      return;
-    }
-    setSnapping(true);
-    try {
-      const source =
-        sketchStopsRef.current && sketchStopsRef.current.length >= 2
-          ? sketchStopsRef.current
-          : waypoints;
-      captureSketchStopsIfSparse(source);
-      const matched = await matchWalkingRoute(source);
-      if (!matched) {
-        Alert.alert(
-          'Snap to paths',
-          'Couldn’t match nearby paths. Check signal, or keep the straight taps.'
-        );
-        return;
-      }
-      waypointsRef.current = matched.coordinates;
-      setWaypoints(matched.coordinates);
-      setSelectedIndex(null);
-      setElevations(null);
-      if (matched.rawPointCount > matched.coordinates.length + 5) {
-        Alert.alert(
-          'Snapped',
-          `Matched the path, then kept ${matched.coordinates.length} editable waypoints (from ${matched.rawPointCount}). Tap a point to move or delete it.`
-        );
-      }
-    } finally {
-      setSnapping(false);
-    }
+  const undo = () => {
+    setSelected(null);
+    enqueue(async (current) => removeLastStop(current));
+    setElevations(null);
   };
 
-  const applySketch = (next: {
-    coordinates: [number, number][];
-    elevations?: (number | null)[] | null;
-    controlPoints?: [number, number][] | null;
-  }) => {
-    waypointsRef.current = next.coordinates;
-    setWaypoints(next.coordinates);
-    setSelectedIndex(null);
-    if (next.elevations && next.elevations.length === next.coordinates.length) {
-      setElevations(next.elevations);
-    } else {
-      setElevations(null);
-    }
-    if (next.controlPoints && next.controlPoints.length >= 2) {
-      sketchStopsRef.current = next.controlPoints.map(
-        (p) => [p[0], p[1]] as [number, number]
-      );
-    } else {
-      captureSketchStopsIfSparse(next.coordinates);
-    }
+  const backToStart = () => {
+    setSelected(null);
+    enqueue((current) => closeLoop(current, routerRef.current));
+    setElevations(null);
   };
 
-  const currentSketch = () => ({
-    coordinates: waypoints,
-    elevations,
-    controlPoints: sketchStopsRef.current,
-  });
-
-  const closeLoop = async () => {
-    if (waypoints.length < 2) return;
-    if (isPlanLoopClosed(waypoints)) {
-      Alert.alert('Close loop', 'Start and finish are already together.');
-      return;
-    }
-    setSnapping(true);
-    try {
-      applySketch(await closeLoopPlanSketch(currentSketch()));
-    } finally {
-      setSnapping(false);
-    }
+  const outAndBack = () => {
+    setSelected(null);
+    enqueue(async (current) => outAndBackPlan(current));
+    setElevations(null);
   };
 
-  const openShapeMenu = () => {
-    if (waypoints.length < 2 || snapping) return;
-    Alert.alert(
-      'Shape route',
-      'Reverse start and finish, return the same way, or close back to the start.',
-      [
-        {
-          text: 'Reverse direction',
-          onPress: () => applySketch(reversePlanSketch(currentSketch())),
-        },
-        {
-          text: 'Double back',
-          onPress: () => applySketch(doubleBackPlanSketch(currentSketch())),
-        },
-        { text: 'Close loop', onPress: () => void closeLoop() },
-        { text: 'Cancel', style: 'cancel' },
-      ]
-    );
-  };
-
-  const toggleSnapToPaths = () => {
-    const next = !snapToPaths;
+  const toggleFollowPaths = () => {
+    const next = !followPaths;
     void setPlanSnapToPaths(next);
-    if (next && waypoints.length >= 2) {
-      void rematchRoute({ quietIfShort: true });
+    if (planRef.current.stops.length >= 2) {
+      enqueue((current) => reroutePlan(current, next && tiled ? pathRouter : straightRouter));
+      setElevations(null);
     }
+  };
+
+  const clearRoute = () => {
+    setSelected(null);
+    enqueue(async () => EMPTY_PLAN);
+    setElevations(null);
+  };
+
+  const openMore = () => {
+    const hasRoute = plan.stops.length >= 2;
+    showDialog('Route options', undefined, [
+      ...(hasRoute
+        ? [
+            {
+              text: 'Reverse direction',
+              onPress: () => {
+                enqueue(async (current) => reversePlan(current));
+                setElevations(null);
+              },
+            },
+          ]
+        : []),
+      {
+        text: followPaths ? 'Draw straight lines instead of following paths' : 'Follow paths between stops',
+        onPress: toggleFollowPaths,
+      },
+      ...(hasRoute
+        ? [
+            {
+              text: 'Send to Garmin',
+              onPress: () =>
+                promptSendRouteToGarmin({
+                  name: routeName.trim() || 'Planned route',
+                  coordinates: coords,
+                  elevations: elevations ?? undefined,
+                }),
+            },
+          ]
+        : []),
+      ...(plan.stops.length > 0
+        ? [{ text: 'Clear the whole route', style: 'destructive' as const, onPress: clearRoute }]
+        : []),
+      { text: 'Cancel', style: 'cancel' as const },
+    ]);
+  };
+
+  // Search as you type.
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2 || picked?.name === q) {
+      setResults([]);
+      setSearchState('idle');
+      return;
+    }
+    const ctrl = new AbortController();
+    setSearchState('loading');
+    const timer = setTimeout(() => {
+      const near = self ? { lat: self.lat, lng: self.lng } : null;
+      searchPlaces(q, near, ctrl.signal)
+        .then((found) => {
+          if (ctrl.signal.aborted) return;
+          setResults(found);
+          setSearchState(found.length === 0 ? 'empty' : 'idle');
+        })
+        .catch(() => {
+          if (ctrl.signal.aborted) return;
+          setResults([]);
+          setSearchState('error');
+        });
+    }, 350);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query]);
+
+  const pickPlace = (place: PlaceResult) => {
+    Keyboard.dismiss();
+    setSearchOpen(false);
+    setPicked(place);
+    setNameHint(place.name);
+    setQuery(place.name);
+    setFlyTo({ lat: place.lat, lng: place.lng, zoom: place.zoom, nonce: Date.now() });
+  };
+
+  const goToMyLocation = () => {
+    if (self) setFlyTo({ lat: self.lat, lng: self.lng, zoom: 14.5, nonce: Date.now() });
+    else showDialog('Your location', 'No GPS fix yet. Search for a place or move the map instead.');
   };
 
   const save = () => {
-    if (waypoints.length < 2) {
-      Alert.alert('Plan route', 'Tap at least two points on the map.');
+    if (plan.stops.length < 2) {
+      showDialog('Plan a route', 'Tap at least two places on the map first.');
       return;
     }
-    void (async () => {
-      let elev =
-        elevations && elevations.length === waypoints.length ? elevations : null;
-      if (!elev) elev = await lookupElevations(waypoints);
-      const stamp = new Date().toLocaleDateString(undefined, {
-        day: 'numeric',
-        month: 'short',
-      });
-      const defaultName = routeName.trim() || `Planned · ${stamp}`;
-      const track = trackFromCoordinates(
-        waypoints,
-        defaultName,
-        elev ?? undefined,
-        { controlPoints: sketchStopsRef.current ?? undefined }
-      );
-      if (!track) return;
-      const dist = formatTripDistance(routeDistanceM(track.coordinates));
-      const elevTxt = formatRouteElevation(routeElevationStats(track.elevations));
-      const summary = elevTxt ? `${dist} · ${elevTxt}` : dist;
-      setNameModal({ track, summary, defaultName });
-    })();
+    const stamp = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    const bits = [formatTripDistance(distanceM)];
+    if (elevStats?.gainM != null) bits.push(`${Math.round(elevStats.gainM)} m up`);
+    if (minutes > 0) bits.push(formatWalkTime(minutes));
+    setNameModal({
+      summary: bits.join(' · '),
+      defaultName: routeName.trim() || nameHint || `Route · ${stamp}`,
+    });
   };
 
   const confirmSave = (name: string) => {
     if (!nameModal) return;
-    const { track, summary } = nameModal;
+    const { summary } = nameModal;
     setNameModal(null);
     void (async () => {
       try {
-        if (editingId) {
-          await updateSavedTrip(editingId, {
-            name,
-            coordinates: track.coordinates,
-            elevations: track.elevations,
-            controlPoints: track.controlPoints,
-          });
-          Alert.alert('Updated', `"${name}" · ${summary}`, [
-            { text: 'Done', onPress: () => router.back() },
-            {
-              text: 'Send to Garmin',
-              onPress: () => {
-                promptSendRouteToGarmin({
-                  name,
-                  coordinates: track.coordinates,
-                  elevations: track.elevations,
-                });
-              },
-            },
-          ]);
-        } else {
-          await saveTripFromTrack(track, { name });
-          Alert.alert('Saved to My trips', `"${name}" · ${summary}`, [
-            { text: 'Done', onPress: () => router.back() },
-            {
-              text: 'Send to Garmin',
-              onPress: () => {
-                promptSendRouteToGarmin({
-                  name,
-                  coordinates: track.coordinates,
-                  elevations: track.elevations,
-                });
-              },
-            },
-          ]);
+        const full = planCoordinates(planRef.current);
+        const line =
+          full.length > SAVE_MAX_POINTS
+            ? simplifyPolyline(full, { epsilonM: 5, maxPoints: SAVE_MAX_POINTS })
+            : full;
+        const elev =
+          line === full && elevations && elevations.length === full.length
+            ? elevations
+            : await lookupElevations(line);
+        const track = trackFromCoordinates(line, name, elev ?? undefined, {
+          controlPoints: planRef.current.stops,
+        });
+        if (!track) return;
+
+        const saved = editingId
+          ? await updateSavedTrip(editingId, {
+              name,
+              coordinates: track.coordinates,
+              elevations: track.elevations,
+              controlPoints: track.controlPoints,
+            })
+          : await saveTripFromTrack(track, { name });
+        if (!saved) {
+          showDialog('Routes', 'Could not save the route.');
+          return;
         }
+
+        if (forPlanId) {
+          await loadTripPlans();
+          const tripPlan = getTripPlan(forPlanId);
+          if (tripPlan) await saveTripPlan({ ...tripPlan, routeId: saved.id });
+          router.back();
+          return;
+        }
+
+        const walkNow = () => {
+          const { followName } = putRouteOnMap(savedTripToTrack(saved));
+          router.replace({
+            pathname: '/(tabs)/map',
+            params: { follow: followName, t: String(Date.now()) },
+          });
+        };
+        showDialog(editingId ? 'Route updated' : 'Route saved', `“${name}” · ${summary}`, [
+          {
+            text: isOnTrip() ? 'Use on this trip now' : 'Walk it now',
+            onPress: walkNow,
+          },
+          {
+            text: 'Plan a trip with this route',
+            onPress: () =>
+              router.replace({ pathname: '/trip-plan', params: { routeId: saved.id } }),
+          },
+          {
+            text: 'Send to Garmin',
+            onPress: () =>
+              promptSendRouteToGarmin({
+                name,
+                coordinates: track.coordinates,
+                elevations: track.elevations,
+              }),
+          },
+          { text: 'Done', style: 'cancel', onPress: () => router.back() },
+        ]);
       } catch (e) {
-        Alert.alert('My trips', e instanceof Error ? e.message : 'Could not save');
+        showDialog('Routes', e instanceof Error ? e.message : 'Could not save the route.');
       }
     })();
   };
+
+  const hint = (() => {
+    if (selected != null) return `Stop ${selected + 1} selected. Tap the map where it should go, or delete it.`;
+    if (plan.stops.length === 0) {
+      return locating && !self
+        ? 'Finding your location… or search for where you want to walk.'
+        : 'Search for a place or move the map, then tap to set your start.';
+    }
+    if (plan.stops.length === 1) {
+      return followPaths && tiled
+        ? 'Now tap where you want to go. The route follows paths.'
+        : 'Now tap where you want to go.';
+    }
+    return 'Tap to keep adding. Tap a numbered stop to move or delete it.';
+  })();
+
+  const mapSelf = self ?? PLACEHOLDER_SELF;
+  const pickedAction =
+    picked && selected == null
+      ? plan.stops.length === 0
+        ? `Start at ${picked.name}`
+        : `Route to ${picked.name}`
+      : null;
 
   return (
     <View style={styles.root}>
       <NameTripModal
         visible={nameModal != null}
-        title={editingId ? 'Rename & save' : 'Name this route'}
-        message={nameModal ? `My trips · ${nameModal.summary}` : undefined}
+        title={editingId ? 'Rename and save' : 'Name this route'}
+        message={nameModal?.summary}
         initialName={nameModal?.defaultName ?? ''}
-        confirmLabel={editingId ? 'Update' : 'Save'}
+        confirmLabel={editingId ? 'Update' : 'Save route'}
         onCancel={() => setNameModal(null)}
         onConfirm={confirmSave}
       />
       <PartyMap
-        self={puckSelf}
+        self={mapSelf}
+        hideSelf={!self}
         buddies={[]}
         markers={[]}
-        draftRoute={waypoints}
-        selectedDraftIndex={selectedIndex}
+        draftRoute={coords}
+        draftStops={plan.stops}
+        selectedDraftIndex={selected}
         lockCamera
+        flyTo={flyTo}
         onPressMap={onPressMap}
-        onPressDraftWaypoint={onPressDraftWaypoint}
-        snapDraftTaps={snapToPaths}
+        onPressDraftWaypoint={onPressStop}
+        snapDraftTaps={followPaths}
         style={StyleSheet.absoluteFill}
         size={tiled ? undefined : 360}
       />
 
-      <View
-        pointerEvents="box-none"
-        style={[
-          styles.overlay,
-          {
-            paddingTop: space.sm,
-            paddingBottom: insets.bottom + space.md,
-          },
-        ]}
-      >
-        {tiled ? (
-          <View pointerEvents="box-none" style={styles.layerFab}>
-            <Map3dButton />
-            <MapLayersButton />
+      {/* Search */}
+      <View pointerEvents="box-none" style={styles.top}>
+        <View style={styles.searchBar}>
+          <Ionicons name="search" size={18} color={colors.textSoft} />
+          <TextInput
+            accessibilityLabel="Search for a place"
+            value={query}
+            onChangeText={(text) => {
+              setPicked(null);
+              setQuery(text);
+              setSearchOpen(true);
+            }}
+            onFocus={() => setSearchOpen(true)}
+            placeholder="Search a hill, village, car park or postcode"
+            placeholderTextColor={colors.textFaint}
+            returnKeyType="search"
+            autoCorrect={false}
+            style={styles.searchInput}
+          />
+          {searchState === 'loading' ? (
+            <ActivityIndicator size="small" color={colors.textSoft} />
+          ) : query.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              hitSlop={10}
+              onPress={() => {
+                setQuery('');
+                setPicked(null);
+                setSearchOpen(false);
+              }}
+            >
+              <Ionicons name="close-circle" size={20} color={colors.textSoft} />
+            </Pressable>
+          ) : null}
+        </View>
+
+        {searchOpen && query.trim().length >= 2 && (results.length > 0 || searchState === 'empty' || searchState === 'error') ? (
+          <View style={styles.results}>
+            {results.map((place) => (
+              <Pressable
+                key={place.id}
+                accessibilityRole="button"
+                accessibilityLabel={`${place.name}, ${place.kind}`}
+                onPress={() => pickPlace(place)}
+                style={({ pressed }) => [styles.resultRow, pressed && styles.resultPressed]}
+              >
+                <Ionicons name={placeIcon(place.kind)} size={20} color={colors.textSoft} />
+                <View style={styles.resultText}>
+                  <Text style={styles.resultName} numberOfLines={1}>
+                    {place.name}
+                  </Text>
+                  <Text style={styles.resultDetail} numberOfLines={1}>
+                    {[place.kind, place.detail].filter(Boolean).join(' · ')}
+                  </Text>
+                </View>
+              </Pressable>
+            ))}
+            {searchState === 'empty' ? (
+              <Text style={styles.resultNote}>
+                Nothing found. Try another spelling (for example “Cat Bells”), or the nearest village.
+              </Text>
+            ) : null}
+            {searchState === 'error' ? (
+              <Text style={styles.resultNote}>
+                Search needs a connection. You can still move the map and tap.
+              </Text>
+            ) : null}
           </View>
         ) : null}
-        <ScrollView
-          style={{ maxHeight: Math.min(windowHeight * 0.48, windowHeight - 160) }}
-          contentContainerStyle={styles.bannerScroll}
-          keyboardShouldPersistTaps="handled"
-          nestedScrollEnabled
-          showsVerticalScrollIndicator
-        >
-        <View style={styles.banner}>
-          <Text style={styles.bannerBody} numberOfLines={2}>
-            {[
-              routeName,
-              locating && !self
-                ? 'Finding GPS…'
-                : !self
-                  ? 'Waiting for GPS'
-                  : selectedIndex != null
-                    ? `Waypoint ${selectedIndex + 1} selected`
-                    : null,
-              waypoints.length ? `${waypoints.length} pts` : null,
-              distanceM > 0 ? formatTripDistance(distanceM) : null,
-              elevLabel,
-              !elevLabel && elevLoading ? 'elev…' : null,
-              snapping ? 'snapping…' : null,
-            ]
-              .filter(Boolean)
-              .join(' · ') || 'Tap ? for how to add points'}
-          </Text>
-          {elevProfile.length > 1 ? (
-            <View
-              style={styles.chart}
-              onLayout={(e) => setChartWidth(e.nativeEvent.layout.width)}
-            >
-              {chartWidth > 0 ? (
-                <ElevationChart planned={elevProfile} width={chartWidth} height={56} />
-              ) : null}
-            </View>
+
+        <View pointerEvents="box-none" style={styles.mapButtons}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Go to my location"
+            onPress={goToMyLocation}
+            style={({ pressed }) => [styles.roundButton, pressed && styles.pressed]}
+          >
+            <Ionicons name="locate" size={22} color={colors.text} />
+          </Pressable>
+          {tiled ? (
+            <>
+              <Map3dButton />
+              <MapLayersButton />
+            </>
           ) : null}
+        </View>
+      </View>
+
+      {/* Route panel. Sized to its content so the map above it stays tappable. */}
+      <View style={[styles.panel, { paddingBottom: insets.bottom + space.md }]}>
+        <Text style={styles.hint}>{hint}</Text>
+
+        {pickedAction ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              const place = picked;
+              if (!place) return;
+              setPicked(null);
+              addStopAt([place.lng, place.lat]);
+            }}
+            style={({ pressed }) => [styles.pickedButton, pressed && styles.pressed]}
+          >
+            <Ionicons name="flag-outline" size={18} color={colors.text} />
+            <Text style={styles.pickedText} numberOfLines={1}>
+              {pickedAction}
+            </Text>
+          </Pressable>
+        ) : null}
+
+        {plan.stops.length >= 2 ? (
+          <>
+            <View style={styles.stats}>
+              <Stat label="Distance" value={formatTripDistance(distanceM)} />
+              <Stat
+                label="Ascent"
+                value={
+                  elevStats?.gainM != null
+                    ? `${Math.round(elevStats.gainM)} m`
+                    : elevLoading
+                      ? '…'
+                      : '—'
+                }
+              />
+              <Stat label="Walking time" value={minutes > 0 ? formatWalkTime(minutes) : '—'} />
+            </View>
+            {elevProfile.length > 1 ? (
+              <View style={styles.chart} onLayout={(e) => setChartWidth(e.nativeEvent.layout.width)}>
+                {chartWidth > 0 ? (
+                  <ElevationChart planned={elevProfile} width={chartWidth} height={52} />
+                ) : null}
+              </View>
+            ) : null}
+            {straightM > 30 ? (
+              <Text style={styles.warning}>
+                About {formatTripDistance(straightM)} is drawn as a straight line: no mapped path was
+                found there. Check it before you rely on it.
+              </Text>
+            ) : null}
+          </>
+        ) : null}
+
+        {selected != null ? (
           <View style={styles.actions}>
-            {selectedIndex != null ? (
-              <>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={deleteSelected}
-                  disabled={snapping}
-                  style={[styles.action, styles.actionDanger, snapping && styles.disabled]}
-                >
-                  <Text style={styles.actionText}>Delete</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setSelectedIndex(null)}
-                  style={styles.action}
-                >
-                  <Text style={styles.actionText}>Done</Text>
-                </Pressable>
-              </>
-            ) : (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  setWaypoints((pts) => {
-                    const next = pts.slice(0, -1);
-                    captureSketchStopsIfSparse(next);
-                    return next;
-                  });
-                  setSelectedIndex(null);
-                }}
-                disabled={waypoints.length === 0 || snapping}
-                style={[styles.action, (waypoints.length === 0 || snapping) && styles.disabled]}
-              >
-                <Text style={styles.actionText}>Undo</Text>
-              </Pressable>
-            )}
+            <ActionButton label="Delete stop" icon="trash-outline" danger onPress={deleteSelected} />
+            <ActionButton label="Keep it" icon="checkmark" onPress={() => setSelected(null)} />
+          </View>
+        ) : (
+          <View style={styles.actions}>
+            <ActionButton
+              label="Undo"
+              icon="arrow-undo-outline"
+              onPress={undo}
+              disabled={plan.stops.length === 0}
+            />
+            <ActionButton
+              label="Back to start"
+              icon="sync-outline"
+              onPress={backToStart}
+              disabled={plan.stops.length < 2 || loopClosed}
+            />
+            <ActionButton
+              label="Out and back"
+              icon="swap-horizontal-outline"
+              onPress={outAndBack}
+              disabled={plan.stops.length < 2 || loopClosed}
+            />
+            <ActionButton label="More" icon="ellipsis-horizontal" onPress={openMore} />
             <Pressable
               accessibilityRole="button"
-              accessibilityState={{ selected: snapToPaths }}
-              accessibilityLabel={snapToPaths ? 'Snap to paths on' : 'Snap to paths off'}
-              onPress={toggleSnapToPaths}
-              disabled={snapping}
-              style={[
-                styles.action,
-                snapToPaths && styles.actionPrimary,
-                snapping && styles.disabled,
+              accessibilityLabel={editingId ? 'Update route' : 'Save route'}
+              onPress={save}
+              disabled={plan.stops.length < 2 || busy}
+              style={({ pressed }) => [
+                styles.save,
+                (plan.stops.length < 2 || busy) && styles.disabled,
+                pressed && styles.pressed,
               ]}
             >
-              <Text style={styles.actionText}>{snapToPaths ? 'Snap on' : 'Free'}</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => void rematchRoute()}
-              disabled={waypoints.length < 2 || snapping}
-              style={[styles.action, (waypoints.length < 2 || snapping) && styles.disabled]}
-            >
-              <Text style={styles.actionText}>Refit</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Shape route"
-              onPress={openShapeMenu}
-              disabled={waypoints.length < 2 || snapping}
-              style={[styles.action, (waypoints.length < 2 || snapping) && styles.disabled]}
-            >
-              <Text style={styles.actionText}>Shape</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                sketchStopsRef.current = null;
-                setWaypoints([]);
-                setSelectedIndex(null);
-                setElevations(null);
-              }}
-              disabled={waypoints.length === 0 || snapping}
-              style={[styles.action, (waypoints.length === 0 || snapping) && styles.disabled]}
-            >
-              <Text style={styles.actionText}>Clear</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              onPress={save}
-              disabled={waypoints.length < 2 || snapping}
-              style={[styles.action, styles.actionPrimary, (waypoints.length < 2 || snapping) && styles.disabled]}
-            >
-              <Text style={styles.actionText}>{editingId ? 'Update' : 'Save'}</Text>
+              {busy ? (
+                <ActivityIndicator size="small" color="#fff" />
+              ) : (
+                <Text style={styles.saveText}>{editingId ? 'Update' : 'Save route'}</Text>
+              )}
             </Pressable>
           </View>
-        </View>
-        </ScrollView>
+        )}
       </View>
     </View>
   );
 }
 
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.stat} accessible accessibilityLabel={`${label} ${value}`}>
+      <Text style={styles.statValue}>{value}</Text>
+      <Text style={styles.statLabel}>{label}</Text>
+    </View>
+  );
+}
+
+function ActionButton({
+  label,
+  icon,
+  onPress,
+  disabled,
+  danger,
+}: {
+  label: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  onPress: () => void;
+  disabled?: boolean;
+  danger?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: !!disabled }}
+      onPress={onPress}
+      disabled={disabled}
+      style={({ pressed }) => [
+        styles.action,
+        danger && styles.actionDanger,
+        disabled && styles.disabled,
+        pressed && styles.pressed,
+      ]}
+    >
+      <Ionicons name={icon} size={18} color={colors.text} />
+      <Text style={styles.actionText}>{label}</Text>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.ground },
-  overlay: {
-    ...StyleSheet.absoluteFillObject,
-    justifyContent: 'flex-end',
-    paddingHorizontal: space.md,
-  },
-  layerFab: {
+  top: {
     position: 'absolute',
     top: space.sm,
+    left: space.md,
     right: space.md,
     gap: space.sm,
-    alignItems: 'flex-end',
-    zIndex: 2,
   },
-  bannerScroll: { flexGrow: 0 },
-  banner: {
-    backgroundColor: colors.surfaceRaised,
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    minHeight: 48,
+    paddingHorizontal: space.md,
     borderRadius: radius.lg,
+    backgroundColor: colors.surfaceRaised,
     borderWidth: 1,
     borderColor: colors.line,
-    padding: space.md,
-    gap: space.sm,
   },
-  bannerBody: { color: colors.text, ...type.label },
-  chart: { alignSelf: 'stretch', minHeight: 56 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
-  action: {
+  searchInput: {
+    flex: 1,
+    color: colors.text,
+    ...type.body,
+    paddingVertical: space.sm,
+  },
+  results: {
+    borderRadius: radius.lg,
+    backgroundColor: colors.surfaceRaised,
+    borderWidth: 1,
+    borderColor: colors.line,
+    overflow: 'hidden',
+  },
+  resultRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    minHeight: 54,
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.line,
+  },
+  resultPressed: { backgroundColor: colors.accentSoft },
+  resultText: { flex: 1 },
+  resultName: { color: colors.text, ...type.heading },
+  resultDetail: { color: colors.textSoft, ...type.caption },
+  resultNote: { color: colors.textSoft, ...type.label, padding: space.md },
+  mapButtons: { alignSelf: 'flex-end', alignItems: 'flex-end', gap: space.sm },
+  roundButton: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surfaceRaised,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+
+  panel: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    gap: space.sm,
+    backgroundColor: colors.surfaceRaised,
+    borderTopLeftRadius: radius.lg + 6,
+    borderTopRightRadius: radius.lg + 6,
+    borderWidth: 1,
+    borderBottomWidth: 0,
+    borderColor: colors.line,
+  },
+  hint: { color: colors.text, ...type.body },
+  pickedButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    minHeight: 44,
+    paddingHorizontal: space.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.accent,
+  },
+  pickedText: { flex: 1, color: colors.text, ...type.heading },
+  stats: { flexDirection: 'row', gap: space.sm },
+  stat: {
+    flex: 1,
+    paddingVertical: space.sm,
+    paddingHorizontal: space.sm,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+  },
+  statValue: { color: colors.text, ...type.title },
+  statLabel: { color: colors.textSoft, ...type.caption },
+  chart: { alignSelf: 'stretch', minHeight: 52 },
+  warning: { color: colors.warn, ...type.label },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, alignItems: 'center' },
+  action: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    minHeight: 44,
+    paddingHorizontal: space.md,
     borderRadius: radius.pill,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.line,
   },
-  actionPrimary: {
-    backgroundColor: colors.accentSoft,
-    borderColor: colors.accent,
-  },
-  actionDanger: {
-    backgroundColor: colors.dangerSoft,
-    borderColor: colors.danger,
-  },
+  actionDanger: { backgroundColor: colors.dangerSoft, borderColor: colors.danger },
   actionText: { color: colors.text, ...type.label },
+  save: {
+    flexGrow: 1,
+    minHeight: 44,
+    minWidth: 120,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: space.lg,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accent,
+  },
+  saveText: { color: '#fff', ...type.heading, fontWeight: '700' },
   disabled: { opacity: 0.4 },
+  pressed: { opacity: 0.75 },
 });

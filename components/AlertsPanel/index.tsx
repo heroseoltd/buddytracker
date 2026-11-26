@@ -1,4 +1,6 @@
-import { Alert, Linking, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { useState } from 'react';
+import { Linking, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 
 import { SOSButton } from '@/components/SOSButton';
 import { useCheckIn } from '@/hooks/useCheckIn';
@@ -7,7 +9,9 @@ import { usePartyInvites } from '@/hooks/usePartyInvites';
 import { useSOS } from '@/hooks/useSOS';
 import { clockTime, relativeAge } from '@/lib/format';
 import { memberStatusLabel } from '@/lib/memberStatus';
+import { osGridRefFor } from '@/lib/osGrid';
 import { colors, radius, space, type } from '@/lib/theme';
+import { showDialog } from '@/lib/dialog';
 
 const TIMEOUT_OPTIONS = [15, 30, 45, 60];
 
@@ -33,9 +37,28 @@ export function AlertsPanel() {
 
   const canResolve = !!active && (active.userId === selfId || self?.role === 'owner');
 
+  // Where the alarm was raised, in the form a rescue team asks for.
+  const [copied, setCopied] = useState(false);
+  const sosLatLng =
+    active && active.lat != null && active.lng != null
+      ? `${active.lat.toFixed(5)}, ${active.lng.toFixed(5)}`
+      : null;
+  const sosGrid =
+    active && active.lat != null && active.lng != null
+      ? osGridRefFor(active.lat, active.lng, 8)
+      : null;
+  const copyPosition = () => {
+    const text = sosGrid ? `${sosGrid} (${sosLatLng})` : sosLatLng;
+    if (!text) return;
+    void Clipboard.setStringAsync(text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    });
+  };
+
   const callEmergency = () => {
     Linking.openURL('tel:112').catch(() => {
-      Alert.alert('Cannot open the dialler', 'Dial 112 or 999 from your phone app.');
+      showDialog('Cannot open the dialler', 'Dial 112 or 999 from your phone app.');
     });
   };
 
@@ -140,6 +163,28 @@ export function AlertsPanel() {
               : ` · ${acksFor(active.id).length} of ${otherMemberCount} acknowledged`}
           </Text>
 
+          {sosLatLng ? (
+            <Pressable
+              onPress={copyPosition}
+              accessibilityRole="button"
+              accessibilityLabel={`Copy position ${sosGrid ?? sosLatLng}`}
+              style={({ pressed }) => [styles.placeRow, pressed && styles.pressed]}
+            >
+              <View style={styles.placeBody}>
+                <Text style={styles.placeLabel}>
+                  {active.userId === selfId ? 'Where you raised it' : 'Where it was raised'}
+                </Text>
+                <Text style={styles.placeValue}>
+                  {sosGrid ? `Grid ref ${sosGrid}` : sosLatLng}
+                </Text>
+                {sosGrid ? <Text style={styles.placeSub}>{sosLatLng}</Text> : null}
+              </View>
+              <Text style={styles.placeCopy}>{copied ? 'Copied' : 'Copy'}</Text>
+            </Pressable>
+          ) : (
+            <Text style={styles.ackWaiting}>No position was available when this was raised.</Text>
+          )}
+
           {active.delivery === 'pending' ? (
             <Text style={styles.ackWaiting}>
               No connection — your party has not been alerted yet. Trailmates keeps trying and
@@ -205,7 +250,10 @@ export function AlertsPanel() {
       >
         <View style={styles.callBody}>
           <Text style={styles.callTitle}>Call 112</Text>
-          <Text style={styles.callSub}>Opens your phone's dialler. Works across the UK and EU.</Text>
+          <Text style={styles.callSub}>
+            Opens your phone's dialler. Works across the UK and EU. On the hills in the UK, ask
+            for Police, then Mountain Rescue, and give your grid reference.
+          </Text>
         </View>
         <Text style={styles.callChevron}>›</Text>
       </Pressable>
@@ -344,6 +392,22 @@ export const alertsPanelStyles = StyleSheet.create({
   },
   activeTitle: { color: colors.danger, ...type.title },
   activeMeta: { color: colors.textSoft, ...type.label },
+  placeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    marginTop: space.sm,
+    padding: space.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.ground,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  placeBody: { flex: 1 },
+  placeLabel: { color: colors.textSoft, ...type.caption },
+  placeValue: { color: colors.text, ...type.title, letterSpacing: 0.5 },
+  placeSub: { color: colors.textSoft, ...type.label },
+  placeCopy: { color: colors.accent, ...type.label, fontWeight: '700' },
   ackList: { gap: 2, marginTop: space.sm },
   ackItem: { color: colors.text, ...type.caption },
   ackWaiting: { color: colors.textFaint, ...type.caption, fontStyle: 'italic' },

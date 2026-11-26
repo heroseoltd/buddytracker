@@ -4,7 +4,8 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 
 
 import { extractInviteCode } from '@/lib/invite';
 import { PARTY } from '@/lib/mockData';
-import { enterLiveParty, leaveParty } from '@/lib/store';
+import { getMyNameSync, loadMyName, setMyName } from '@/lib/myName';
+import { enterLiveParty, getState, isLiveParty, leaveParty } from '@/lib/store';
 import { ensureAnonSession, hasSupabaseConfig, joinPartyRemote } from '@/lib/supabase';
 import { colors, radius, space, type } from '@/lib/theme';
 
@@ -14,6 +15,13 @@ export default function JoinScreen() {
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [name, setName] = useState(() => getMyNameSync() ?? '');
+
+  useEffect(() => {
+    void loadMyName().then((saved) => {
+      if (saved) setName((current) => current || saved);
+    });
+  }, []);
 
   // Prefill from deep link / query: buddytracker://onboarding/join?code=…
   useEffect(() => {
@@ -31,6 +39,12 @@ export default function JoinScreen() {
       setError('Codes are 8 characters.');
       return;
     }
+    const displayName = name.trim().slice(0, 40);
+    if (!displayName) {
+      setError('Add your name so the others know who you are on the map.');
+      return;
+    }
+    void setMyName(displayName);
 
     if (!hasSupabaseConfig()) {
       if (normalised !== PARTY.inviteCode) {
@@ -45,16 +59,25 @@ export default function JoinScreen() {
 
     setBusy(true);
     try {
-      await leaveParty();
+      // Check the code before leaving the trip you are on: a mistyped code
+      // must not drop you out of it.
+      const wasLive = isLiveParty();
+      const oldPartyId = wasLive ? getState().party.id : null;
+      if (!wasLive) await leaveParty();
       const userId = await ensureAnonSession();
-      const result = await joinPartyRemote(normalised, 'Buddy');
+      const result = await joinPartyRemote(normalised, displayName);
       if (result.status === 'joined' && result.partyId) {
+        if (wasLive && oldPartyId === result.partyId) {
+          router.replace('/(tabs)/map');
+          return;
+        }
+        if (wasLive) await leaveParty();
         enterLiveParty({
           partyId: result.partyId,
           inviteCode: normalised,
           partyName: 'Trip',
           userId,
-          displayName: 'Buddy',
+          displayName,
           role: 'member',
         });
         router.replace('/(tabs)/map');
@@ -78,6 +101,21 @@ export default function JoinScreen() {
 
   return (
     <View style={styles.root}>
+      <Text style={styles.label}>Your name</Text>
+      <TextInput
+        value={name}
+        onChangeText={(t) => {
+          setName(t);
+          setError(null);
+        }}
+        placeholder="What the others will see on the map"
+        placeholderTextColor={colors.textFaint}
+        maxLength={40}
+        autoCapitalize="words"
+        style={styles.nameInput}
+        accessibilityLabel="Your name"
+      />
+
       <Text style={styles.label}>Trip code</Text>
       <TextInput
         value={code}
@@ -144,6 +182,17 @@ const styles = StyleSheet.create({
     fontSize: 24,
     letterSpacing: 6,
     textAlign: 'center',
+  },
+  nameInput: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radius.md,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
+    minHeight: 48,
+    color: colors.text,
+    ...type.body,
   },
   hint: { color: colors.textFaint, ...type.caption, lineHeight: 16 },
   error: { color: colors.danger, ...type.label },

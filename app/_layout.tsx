@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 
+import { DialogHost } from '@/components/DialogHost';
 import { colors } from '@/lib/theme';
 
 // Define the background task at module load before starting updates.
@@ -80,6 +81,13 @@ export default function RootLayout() {
       }
 
       try {
+        const { loadMyName } = await import('@/lib/myName');
+        await loadMyName();
+      } catch (e) {
+        console.warn('name load failed', e);
+      }
+
+      try {
         const { loadPreferences } = await import('@/lib/preferences');
         await loadPreferences();
       } catch (e) {
@@ -143,10 +151,13 @@ export default function RootLayout() {
         <Stack.Screen name="onboarding/join" options={{ title: 'Join a trip' }} />
         <Stack.Screen name="onboarding/scan" options={{ title: 'Scan invite', headerShown: false }} />
         <Stack.Screen name="plan" options={{ title: 'Plan a route' }} />
+        <Stack.Screen name="trip-plan" options={{ title: 'Plan a trip' }} />
         <Stack.Screen name="contacts" options={{ title: 'Contacts' }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="buddy/[id]" options={{ title: '' }} />
       </Stack>
+      {/* Every menu and confirmation in the app is drawn here (see lib/dialog). */}
+      <DialogHost />
     </>
   );
 }

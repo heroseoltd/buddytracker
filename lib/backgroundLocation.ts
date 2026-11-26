@@ -101,9 +101,20 @@ export async function startBackgroundLocation(): Promise<BackgroundStartResult> 
     const fg = await Location.requestForegroundPermissionsAsync();
     if (fg.status !== 'granted') return { ok: false, reason: 'foreground_denied' };
 
-    // Throws on Android if ACCESS_BACKGROUND_LOCATION is missing from the manifest.
-    const bg = await Location.requestBackgroundPermissionsAsync();
-    if (bg.status !== 'granted') return { ok: false, reason: 'background_denied' };
+    // Android answers this request by opening a system Settings page. Asking
+    // on every resume threw the user out of the app each time they came back
+    // to it, so: check quietly, and ask at most once per run, after saying why.
+    const have = await Location.getBackgroundPermissionsAsync();
+    if (have.status !== 'granted') {
+      if (askedForBackgroundThisRun) return { ok: false, reason: 'background_denied' };
+      askedForBackgroundThisRun = true;
+      if (!(await explainBackgroundLocation())) {
+        return { ok: false, reason: 'background_denied' };
+      }
+      // Throws on Android if ACCESS_BACKGROUND_LOCATION is missing from the manifest.
+      const bg = await Location.requestBackgroundPermissionsAsync();
+      if (bg.status !== 'granted') return { ok: false, reason: 'background_denied' };
+    }
 
     await startBarometer();
 
@@ -207,6 +218,27 @@ export async function stopBackgroundLocation(): Promise<void> {
   await stopBackgroundLocationUpdates();
   await stopBarometer();
   setDeviceGpsActive(false);
+}
+
+let askedForBackgroundThisRun = false;
+
+/** Say why before Android opens its Settings page. Resolves false on "Not now". */
+function explainBackgroundLocation(): Promise<boolean> {
+  return new Promise((resolve) => {
+    void import('@/lib/dialog').then(({ showDialog }) => {
+      showDialog(
+        'Keep sharing with the screen off?',
+        Platform.OS === 'android'
+          ? 'So your group can still see you when the phone is in your pocket, Android needs location set to "Allow all the time". The next screen is the Android settings page: choose that option, then come back.'
+          : 'So your group can still see you when the phone is in your pocket, allow location "Always" on the next prompt.',
+        [
+          { text: 'Not now', style: 'cancel', onPress: () => resolve(false) },
+          { text: 'Continue', onPress: () => resolve(true) },
+        ],
+        { onDismiss: () => resolve(false) }
+      );
+    });
+  });
 }
 
 export async function getBackgroundPermissionStatus(): Promise<Location.PermissionStatus | 'web'> {

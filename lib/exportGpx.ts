@@ -2,7 +2,7 @@
  * Export the walker's recorded trail as a shareable GPX file.
  */
 
-import { Alert, Platform, Share } from 'react-native';
+import { Platform, Share } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as IntentLauncher from 'expo-intent-launcher';
@@ -16,6 +16,7 @@ import {
 import { getState, isLiveParty } from '@/lib/store';
 import { hasSupabaseConfig, getSupabase } from '@/lib/supabase';
 import type { TrailPoint } from '@/types/party';
+import { showDialog } from '@/lib/dialog';
 
 const EXPORT_PING_LIMIT = 5_000;
 const GARMIN_CONNECT = 'com.garmin.android.apps.connectmobile';
@@ -190,7 +191,7 @@ export function promptSendRouteToGarmin(route: {
   elevations?: (number | null)[];
 }): void {
   void shareRouteAsGpxCourse(route).catch((e) =>
-    Alert.alert(
+    showDialog(
       'Garmin',
       e instanceof Error
         ? e.message

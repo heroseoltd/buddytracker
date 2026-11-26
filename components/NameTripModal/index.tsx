@@ -16,6 +16,7 @@ type Props = {
   message?: string;
   initialName: string;
   confirmLabel?: string;
+  placeholder?: string;
   onCancel: () => void;
   onConfirm: (name: string) => void;
 };
@@ -27,6 +28,7 @@ export function NameTripModal({
   message,
   initialName,
   confirmLabel = 'Save',
+  placeholder = 'Route name',
   onCancel,
   onConfirm,
 }: Props) {
@@ -47,7 +49,7 @@ export function NameTripModal({
           <TextInput
             value={name}
             onChangeText={setName}
-            placeholder="Route name"
+            placeholder={placeholder}
             placeholderTextColor={colors.textFaint}
             maxLength={80}
             autoFocus

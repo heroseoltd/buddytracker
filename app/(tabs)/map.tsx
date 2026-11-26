@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Pressable, ScrollView, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -10,7 +10,7 @@ import { ElevationChart } from '@/components/ElevationChart';
 import { GpxNavHud } from '@/components/GpxNavHud';
 import { NavDashboard } from '@/components/NavDashboard';
 import { MapHeaderStatus, PartyMap, mapLegendDetails } from '@/components/PartyMap';
-import { MapLayersButton, Map3dButton, openMapLayersMenu } from '@/components/MapLayersButton';
+import { MapLayersButton, openMapLayersMenu } from '@/components/MapLayersButton';
 import { MarkerIcon } from '@/components/PartyMap/MarkerIcon';
 import { MapMessageToast } from '@/components/MapMessageToast';
 import { MapMarkerToast } from '@/components/MapMarkerToast';
@@ -40,7 +40,6 @@ import {
 import { useMapStyle } from '@/lib/mapStyle';
 import { openInMaps } from '@/lib/navigate';
 import { getExpeditionMode, getPlanSnapToPaths, setPlanSnapToPaths, subscribePreferences } from '@/lib/preferences';
-import { saveTripFromTrack } from '@/lib/savedTrips';
 import {
   addGpxTrack,
   addMarker,
@@ -58,6 +57,15 @@ import { fetchWeatherBundle, type WeatherAlert, type WeatherIconName } from '@/l
 import { elevationFromTrail, formatTripDistance, trailDistance } from '@/lib/tripSummary';
 import { colors, radius, space, type } from '@/lib/theme';
 import type { CommunityMarker, MapMarker, MarkerType, MemberStatus } from '@/types/party';
+import { showDialog } from '@/lib/dialog';
+import * as Clipboard from 'expo-clipboard';
+import { GroupWatchBanner } from '@/components/GroupWatchBanner';
+import { useGroupWatch } from '@/hooks/useGroupWatch';
+import { osGridRefFor } from '@/lib/osGrid';
+import { routeSummaryLine } from '@/lib/routeSummary';
+import { getSavedTrips, loadSavedTrips, saveTripFromTrack, savedTripToTrack } from '@/lib/savedTrips';
+import { putRouteOnMap } from '@/lib/startTrip';
+import { hasSupabaseConfig } from '@/lib/supabase';
 
 const MARKER_TYPES: { type: MarkerType; label: string }[] = [
   { type: 'meet_here', label: 'Meet here' },
@@ -102,7 +110,9 @@ let persistedNavHint: { trackId: string; seg: number; alongM: number } | null = 
 export default function MapScreen() {
   const router = useRouter();
   const navigation = useNavigation();
-  const { focus, t } = useLocalSearchParams<{ focus?: string; t?: string }>();
+  const { focus, t, follow } = useLocalSearchParams<{ focus?: string; t?: string; follow?: string }>();
+  /** Name of a route to start following as soon as it is on the map. */
+  const followParam = typeof follow === 'string' ? follow : follow?.[0] ?? null;
   const focusUserId = typeof focus === 'string' ? focus : focus?.[0] ?? null;
   const focusNonce = typeof t === 'string' ? t : t?.[0] ?? null;
   const { self, buddies, markers, communityMarkers, nearbyCount, trails } = usePartyPositions();
@@ -269,7 +279,7 @@ export default function MapScreen() {
   const centerOnMe = () => {
     setSosFollowUserId(null);
     if (!self || !membership) {
-      Alert.alert('Location', 'Waiting for a GPS fix.');
+      showDialog('Location', 'Waiting for a GPS fix.');
       return;
     }
     setFollowCamera(true);
@@ -285,7 +295,7 @@ export default function MapScreen() {
       router.replace('/onboarding');
       return;
     }
-    Alert.alert(
+    showDialog(
       'Back to start?',
       'Leave this live trip and return to Start / Join. Save from the Trip tab first if you want this walk in Completed trips.',
       [
@@ -340,9 +350,22 @@ export default function MapScreen() {
     return gpxTracks.find((t) => t.id === navTrackId) ?? null;
   }, [navTrackId, gpxTracks]);
 
+  // Remember what is being followed by name: a shared route swaps its
+  // temporary id for the server's a moment after it is added.
+  const navTrackNameRef = useRef<string | null>(null);
+  if (navTrack) navTrackNameRef.current = navTrack.name;
+
   // Drop nav if the followed overlay was cleared.
   useEffect(() => {
     if (navTrackId && !gpxTracks.some((t) => t.id === navTrackId)) {
+      const sameRoute = navTrackNameRef.current
+        ? gpxTracks.find((t) => t.name === navTrackNameRef.current)
+        : undefined;
+      if (sameRoute) {
+        setNavTrackId(sameRoute.id);
+        return;
+      }
+      navTrackNameRef.current = null;
       setNavTrackId(null);
       setNavStartedAt(null);
       setNavPaused(false);
@@ -536,6 +559,30 @@ export default function MapScreen() {
     setTrailRecordingPaused(false);
   };
 
+  // Who needs a look: off the route being followed, or any route on the map.
+  const groupNotices = useGroupWatch(
+    navTrack?.coordinates ?? (gpxTracks.length === 1 ? gpxTracks[0].coordinates : null)
+  );
+
+  // Saved routes are offered under "Follow a route".
+  useEffect(() => {
+    void loadSavedTrips();
+  }, []);
+
+  // Arriving from the planner or a planned trip ("Walk this route"): start
+  // following the named route as soon as it is on the map.
+  const followedParamRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!followParam) return;
+    const key = `${followParam}|${focusNonce ?? ''}`;
+    if (followedParamRef.current === key) return;
+    const track = gpxTracks.find((g) => g.name === followParam);
+    if (!track) return;
+    followedParamRef.current = key;
+    startFollowTrack(track);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followParam, focusNonce, gpxTracks]);
+
   const toggleNavPause = () => {
     if (!navTrackId) return;
     if (navPaused) {
@@ -590,9 +637,26 @@ export default function MapScreen() {
 
   const openFollowRoute = () => {
     if (gpxTracks.length === 0) {
-      Alert.alert(
-        'Follow route',
-        'Anyone in the party can plan a route on the map, or import a GPX on Profile — then everyone can follow it here.'
+      // Nothing on the map yet: offer the routes saved on this phone.
+      const saved = getSavedTrips().filter((r) => r.kind !== 'completed').slice(0, 8);
+      showDialog(
+        'Follow a route',
+        saved.length > 0
+          ? onTrip
+            ? 'Pick a saved route. Everyone on the trip gets it on their map.'
+            : 'Pick a saved route.'
+          : 'You have no saved routes yet.',
+        [
+          ...saved.map((r) => ({
+            text: `${r.name} — ${routeSummaryLine(r)}`,
+            onPress: () => {
+              const { followName } = putRouteOnMap(savedTripToTrack(r));
+              router.setParams({ follow: followName, t: String(Date.now()) });
+            },
+          })),
+          { text: 'Plan a new route', onPress: () => router.push('/plan') },
+          { text: 'Cancel', style: 'cancel' as const },
+        ]
       );
       return;
     }
@@ -600,11 +664,11 @@ export default function MapScreen() {
       startFollowTrack(gpxTracks[0]);
       return;
     }
-    Alert.alert(
+    showDialog(
       'Follow which party route?',
       'Routes shared with this trip.',
       [
-        { text: 'Cancel', style: 'cancel' },
+        { text: 'Cancel', style: 'cancel' as const },
         ...gpxTracks.map((track) => {
           const dist = routeDistanceM(track.coordinates);
           const elev = formatRouteElevation(routeElevationStats(track.elevations));
@@ -674,12 +738,12 @@ export default function MapScreen() {
   const rematchPlanRoute = async (opts?: { quietIfShort?: boolean }) => {
     if (planWaypoints.length < 2) {
       if (!opts?.quietIfShort) {
-        Alert.alert('Snap to paths', 'Tap at least two points first.');
+        showDialog('Snap to paths', 'Tap at least two points first.');
       }
       return;
     }
     if (!hasMapboxToken()) {
-      Alert.alert('Snap to paths', 'Needs a Mapbox token and a network connection.');
+      showDialog('Snap to paths', 'Needs a Mapbox token and a network connection.');
       return;
     }
     setPlanSnapping(true);
@@ -691,7 +755,7 @@ export default function MapScreen() {
       capturePlanStopsIfSparse(source);
       const matched = await matchWalkingRoute(source);
       if (!matched) {
-        Alert.alert(
+        showDialog(
           'Snap to paths',
           'Couldn’t match nearby paths. Check signal, or keep the straight taps.'
         );
@@ -702,7 +766,7 @@ export default function MapScreen() {
       setPlanSelectedIndex(null);
       setPlanElevations(null);
       if (matched.rawPointCount > matched.coordinates.length + 5) {
-        Alert.alert(
+        showDialog(
           'Snapped',
           `Kept ${matched.coordinates.length} editable waypoints (from ${matched.rawPointCount}). Tap a point to move or delete.`
         );
@@ -743,7 +807,7 @@ export default function MapScreen() {
   const closePlanLoop = async () => {
     if (planWaypoints.length < 2) return;
     if (isPlanLoopClosed(planWaypoints)) {
-      Alert.alert('Close loop', 'Start and finish are already together.');
+      showDialog('Close loop', 'Start and finish are already together.');
       return;
     }
     setPlanSnapping(true);
@@ -756,7 +820,7 @@ export default function MapScreen() {
 
   const openPlanShapeMenu = () => {
     if (planWaypoints.length < 2 || planSnapping) return;
-    Alert.alert(
+    showDialog(
       'Shape route',
       'Reverse start and finish, return the same way, or close back to the start.',
       [
@@ -793,7 +857,7 @@ export default function MapScreen() {
 
   const savePlanRoute = () => {
     if (planWaypoints.length < 2) {
-      Alert.alert('Plan route', 'Tap at least two points on the map.');
+      showDialog('Plan route', 'Tap at least two points on the map.');
       return;
     }
     void (async () => {
@@ -820,7 +884,7 @@ export default function MapScreen() {
   };
 
   const offerPlanDestination = (track: GpxTrack, summary: string) => {
-    Alert.alert(
+    showDialog(
       `Route · ${summary}`,
       `"${track.name}"\nShare with this party, keep it in My trips for later, or both.`,
       [
@@ -830,7 +894,7 @@ export default function MapScreen() {
           onPress: () => {
             void saveTripFromTrack(track, { name: track.name }).then(() => {
               finishPlan();
-              Alert.alert('Saved', `"${track.name}" · ${summary}`);
+              showDialog('Saved', `"${track.name}" · ${summary}`);
             });
           },
         },
@@ -839,7 +903,7 @@ export default function MapScreen() {
           onPress: () => {
             addGpxTrack(track);
             finishPlan();
-            Alert.alert('Shared with party', `"${track.name}" · ${summary}`, [
+            showDialog('Shared with party', `"${track.name}" · ${summary}`, [
               { text: 'Later' },
               {
                 text: 'Also save to my trips',
@@ -864,7 +928,7 @@ export default function MapScreen() {
             addGpxTrack(track);
             void saveTripFromTrack(track, { name: track.name });
             finishPlan();
-            Alert.alert('Shared & saved', `"${track.name}" · ${summary}`, [
+            showDialog('Shared & saved', `"${track.name}" · ${summary}`, [
               { text: 'Later' },
               {
                 text: 'Follow now',
@@ -968,13 +1032,13 @@ export default function MapScreen() {
   };
 
   const pickRallyWhere = (minutes: number | null) => {
-    Alert.alert('Rally where?', 'Places a Meet-here pin and nudges the party in chat.', [
+    showDialog('Rally where?', 'Places a Meet-here pin and nudges the party in chat.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'My location',
         onPress: () => {
           if (!self) {
-            Alert.alert('Rally', 'Waiting for a GPS fix.');
+            showDialog('Rally', 'Waiting for a GPS fix.');
             return;
           }
           callRally({ lat: self.lat, lng: self.lng, minutes });
@@ -993,7 +1057,7 @@ export default function MapScreen() {
 
   const openRallyMenu = () => {
     setPickerOpen(false);
-    Alert.alert('Call a rally', 'When should people regroup?', [
+    showDialog('Call a rally', 'When should people regroup?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Now', onPress: () => pickRallyWhere(null) },
       { text: 'In 10 min', onPress: () => pickRallyWhere(10) },
@@ -1011,7 +1075,7 @@ export default function MapScreen() {
 
   const openActiveRally = () => {
     if (!activeRally) return;
-    Alert.alert(
+    showDialog(
       'Party rally',
       [
         activeRally.note,
@@ -1059,7 +1123,7 @@ export default function MapScreen() {
     const title = MARKER_LABEL[result.type];
     const where = `${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}`;
     const shared = result.shareGlobally ? '\nAlso shared with nearby Trailmates users.' : '';
-    Alert.alert(`${title} placed`, (result.note ? `${result.note}\n${where}` : where) + shared, [
+    showDialog(`${title} placed`, (result.note ? `${result.note}\n${where}` : where) + shared, [
       { text: 'OK' },
       {
         text: 'Open in Maps',
@@ -1157,7 +1221,7 @@ export default function MapScreen() {
       });
     }
 
-    Alert.alert(isLiveRally ? 'Party rally' : title, body, buttons);
+    showDialog(isLiveRally ? 'Party rally' : title, body, buttons);
   };
 
   const onPressCommunityMarker = (marker: CommunityMarker) => {
@@ -1210,11 +1274,11 @@ export default function MapScreen() {
         onPress: () => deleteCommunityMarker(marker.id),
       });
     }
-    Alert.alert(title, body, buttons);
+    showDialog(title, body, buttons);
   };
 
   const showLegendDetails = () => {
-    Alert.alert(
+    showDialog(
       'Map details',
       mapLegendDetails({
         nearbyCount,
@@ -1257,7 +1321,7 @@ export default function MapScreen() {
             onPressDetails={showLegendDetails}
             onPressAlert={
               weatherAlert && weatherAlert.level !== 'none'
-                ? () => Alert.alert(weatherAlert.title, weatherAlert.detail, [{ text: 'OK' }])
+                ? () => showDialog(weatherAlert.title, weatherAlert.detail, [{ text: 'OK' }])
                 : undefined
             }
           />
@@ -1293,36 +1357,78 @@ export default function MapScreen() {
 
   const onOfflinePress = () => {
     if (!offline.supported) {
-      Alert.alert('Offline maps', 'Map packs need the native Trailmates app (not the web demo).');
+      showDialog('Offline maps', 'Map packs need the native Trailmates app (not the web demo).');
       return;
     }
     if (!offline.hasToken) {
-      Alert.alert('Offline maps', 'Set EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN first.');
+      showDialog('Offline maps', 'Set EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN first.');
       return;
     }
     if (offline.state === 'downloading') return;
     if (offline.state === 'complete') {
-      Alert.alert('Offline map', 'Delete the downloaded pack for this trip?', [
+      showDialog('Offline map', 'Delete the downloaded pack for this trip?', [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: () => void remove() },
       ]);
       return;
     }
+    const points = offlinePoints();
+    if (points.length === 0) {
+      showDialog('Offline maps', 'Wait for a GPS fix before downloading a region.');
+      return;
+    }
+    void download(points).catch((e) => {
+      showDialog('Offline maps', e instanceof Error ? e.message : 'Download failed');
+    });
+  };
+
+  /** Where people are now, plus every route on the map: the area worth keeping offline. */
+  const offlinePoints = () => {
     const points = [
       ...(self ? [{ lat: self.lat, lng: self.lng }] : []),
       ...buddies.filter((b) => b.position).map((b) => ({ lat: b.position!.lat, lng: b.position!.lng })),
     ];
-    if (points.length === 0) {
-      Alert.alert('Offline maps', 'Wait for a GPS fix before downloading a region.');
-      return;
+    for (const track of gpxTracks) {
+      // A sample is enough to find the corners of the route.
+      const step = Math.max(1, Math.floor(track.coordinates.length / 60));
+      for (let i = 0; i < track.coordinates.length; i += step) {
+        const [lng, lat] = track.coordinates[i];
+        points.push({ lat, lng });
+      }
     }
-    void download(points).catch((e) => {
-      Alert.alert('Offline maps', e instanceof Error ? e.message : 'Download failed');
-    });
+    return points;
   };
 
+  // Starting to follow a route with no offline map yet: offer it once, while
+  // there is still signal to download it.
+  const offlineOfferedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!navTrackId || offlineOfferedFor.current === navTrackId) return;
+    if (!offline.supported || !offline.hasToken) return;
+    if (offline.state === 'complete' || offline.state === 'downloading') return;
+    offlineOfferedFor.current = navTrackId;
+    showDialog(
+      'Download the map for this route?',
+      'Signal often drops on the hill. With the map downloaded, the route and your position still show.',
+      [
+        { text: 'Not now', style: 'cancel' },
+        {
+          text: 'Download',
+          onPress: () => {
+            const points = offlinePoints();
+            if (points.length === 0) return;
+            void download(points).catch((e) => {
+              showDialog('Offline maps', e instanceof Error ? e.message : 'Download failed');
+            });
+          },
+        },
+      ]
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [navTrackId, offline.supported, offline.hasToken, offline.state]);
+
   const openStatusMenu = () => {
-    Alert.alert(
+    showDialog(
       'Your status',
       'Shared with the party in chat.',
       STATUS_OPTIONS.map(({ status, label }) => ({
@@ -1331,6 +1437,36 @@ export default function MapScreen() {
         style: status == null ? ('cancel' as const) : ('default' as const),
       }))
     );
+  };
+
+  const showMyPosition = () => {
+    if (!self) {
+      showDialog('Your position', 'No GPS fix yet. Give it a moment under open sky.');
+      return;
+    }
+    const grid = osGridRefFor(self.lat, self.lng, 8);
+    const latLng = `${self.lat.toFixed(5)}, ${self.lng.toFixed(5)}`;
+    const lines = [
+      grid ? `OS grid reference: ${grid}` : null,
+      `Latitude, longitude: ${latLng}`,
+      self.altitude != null ? `Height: ${Math.round(self.altitude)} m` : null,
+      self.accuracy != null ? `Accurate to about ${Math.round(self.accuracy)} m` : null,
+    ].filter(Boolean) as string[];
+    const shareText = [
+      grid ? `I'm at OS grid ref ${grid}` : `I'm at ${latLng}`,
+      grid ? `(${latLng})` : null,
+      `https://maps.google.com/?q=${self.lat.toFixed(5)},${self.lng.toFixed(5)}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    showDialog('Your position', lines.join('\n'), [
+      {
+        text: grid ? 'Copy grid reference' : 'Copy coordinates',
+        onPress: () => void Clipboard.setStringAsync(grid ?? latLng),
+      },
+      { text: 'Share my position', onPress: () => void Share.share({ message: shareText }) },
+      { text: 'Close', style: 'cancel' as const },
+    ]);
   };
 
   const openTools = () => {
@@ -1344,40 +1480,29 @@ export default function MapScreen() {
             ? 'Offline map failed — retry'
             : 'Download offline map';
 
-    Alert.alert('Map tools', undefined, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Back to start…', onPress: goToStart },
+    showDialog('Map tools', undefined, [
       ...(onTrip
         ? [
             {
               text: membership?.status
-                ? `Status · ${STATUS_LABEL[membership.status]}`
-                : 'Set status',
+                ? `My status: ${STATUS_LABEL[membership.status]}`
+                : 'Set my status (resting, at camp…)',
               onPress: openStatusMenu,
             },
-            { text: 'Call a rally…', onPress: openRallyMenu },
+            { text: 'Call everyone to a meeting point', onPress: openRallyMenu },
           ]
         : []),
-      planningRoute
-        ? { text: 'Cancel plan route', onPress: cancelPlanRoute }
-        : { text: 'Plan route (this trip)…', onPress: beginPlanRoute },
-      {
-        text: 'Plan for later…',
-        onPress: () => router.push('/plan'),
-      },
       navTrackId
-        ? { text: 'Stop following route', onPress: stopFollow }
+        ? { text: 'Stop following the route', onPress: stopFollow }
         : {
-            text:
-              gpxTracks.length > 0
-                ? `Follow party route… (${gpxTracks.length})`
-                : 'Follow GPX route…',
+            text: gpxTracks.length > 0 ? `Follow a route (${gpxTracks.length} on this map)` : 'Follow a route',
             onPress: openFollowRoute,
           },
+      { text: 'Plan a route', onPress: () => router.push('/plan') },
       ...(navTrack
         ? [
             {
-              text: 'Send route to Garmin…',
+              text: 'Send this route to Garmin',
               onPress: () =>
                 promptSendRouteToGarmin({
                   name: navTrack.name,
@@ -1387,12 +1512,20 @@ export default function MapScreen() {
             },
           ]
         : []),
+      { text: 'My position and grid reference', onPress: showMyPosition },
       { text: offlineText, onPress: onOfflinePress },
-      { text: 'Map layers…', onPress: openMapLayersMenu },
-      {
-        text: isOnline ? 'Go offline (demo)' : `Back online · ${queuedWrites} queued`,
-        onPress: () => setOnline(!isOnline),
-      },
+      { text: 'Map layers', onPress: openMapLayersMenu },
+      // A pretend signal switch, for the demo party only.
+      ...(hasSupabaseConfig()
+        ? []
+        : [
+            {
+              text: isOnline ? 'Go offline (demo)' : `Back online · ${queuedWrites} queued`,
+              onPress: () => setOnline(!isOnline),
+            },
+          ]),
+      { text: 'Back to the home screen', onPress: goToStart },
+      { text: 'Cancel', style: 'cancel' as const },
     ]);
   };
 
@@ -1478,7 +1611,7 @@ export default function MapScreen() {
                 setSosFollowUserId(uid);
                 setLocateTarget({ userId: uid, nonce: String(Date.now()) });
                 if (lat != null && lng != null) {
-                  Alert.alert(
+                  showDialog(
                     `Navigate to ${sosNameFor(uid)}`,
                     'Map will keep centering on them. Open phone maps for turn-by-turn if you need it.',
                     [
@@ -1495,6 +1628,17 @@ export default function MapScreen() {
               onCompass={() => router.push(`/buddy/${activeSos.userId}`)}
               onAcknowledge={() => acknowledge(activeSos.id)}
               onOpenAlerts={() => router.push('/(tabs)/profile')}
+            />
+          ) : null}
+
+          {/* Quieter than an SOS, and hidden behind one. */}
+          {!activeSos ? (
+            <GroupWatchBanner
+              notices={groupNotices}
+              onShowUser={(userId) => {
+                setRallyFocus(null);
+                setLocateTarget({ userId, nonce: String(Date.now()) });
+              }}
             />
           ) : null}
 
@@ -1721,7 +1865,7 @@ export default function MapScreen() {
                     accessibilityRole="button"
                     accessibilityLabel="How to plan a route"
                     onPress={() =>
-                      Alert.alert(
+                      showDialog(
                         'Plan route',
                         [
                           'Tap the map to add a waypoint. Tap a pin to select it, then tap the map to move it or use Delete.',
@@ -1892,7 +2036,7 @@ export default function MapScreen() {
           {!following && !planningRoute ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={navTrackId ? 'Stop following route' : 'Follow GPX route'}
+            accessibilityLabel={navTrackId ? 'Stop following the route' : 'Follow a route'}
             onPress={() => {
               if (navTrackId) stopFollow();
               else openFollowRoute();
@@ -1908,6 +2052,7 @@ export default function MapScreen() {
               size={22}
               color={navTrackId ? colors.accent : colors.text}
             />
+            <Text style={styles.fabCaption}>{navTrackId ? 'Stop' : 'Follow'}</Text>
           </Pressable>
           ) : null}
 
@@ -1924,10 +2069,11 @@ export default function MapScreen() {
             ]}
           >
             <Ionicons name="locate" size={22} color={colors.text} />
+            <Text style={styles.fabCaption}>Me</Text>
           </Pressable>
 
-          <Map3dButton />
-          <MapLayersButton />
+          {/* 3D lives inside Layers: one fewer button over the map. */}
+          <MapLayersButton caption="Layers" />
 
           <Pressable
             accessibilityRole="button"
@@ -1936,6 +2082,7 @@ export default function MapScreen() {
             style={({ pressed }) => [styles.fabSecondary, pressed && styles.pressed]}
           >
             <Ionicons name="ellipsis-horizontal" size={22} color={colors.text} />
+            <Text style={styles.fabCaption}>More</Text>
           </Pressable>
 
           {!following && !planningRoute ? (
@@ -1963,9 +2110,12 @@ export default function MapScreen() {
           >
             <Ionicons
               name={pickerOpen ? 'close' : 'add'}
-              size={32}
+              size={26}
               color={pickerOpen ? colors.text : colors.ground}
             />
+            <Text style={[styles.fabCaption, !pickerOpen && styles.fabCaptionOnAccent]}>
+              {pickerOpen ? 'Close' : 'Add pin'}
+            </Text>
           </Pressable>
           ) : null}
         </View>
@@ -2090,17 +2240,26 @@ const styles = StyleSheet.create({
   fabStack: { position: 'absolute', right: space.lg, alignItems: 'flex-end', gap: space.sm },
   sosFabSlot: { position: 'absolute', left: space.lg, alignItems: 'flex-start' },
   fab: {
-    width: 56,
-    height: 56,
-    borderRadius: radius.pill,
+    width: 64,
+    height: 64,
+    borderRadius: 20,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  /** Every map button says what it is: icons alone were guesswork. */
+  fabCaption: {
+    color: colors.textSoft,
+    fontSize: 10,
+    lineHeight: 12,
+    fontWeight: '600',
+    includeFontPadding: false,
+  },
+  fabCaptionOnAccent: { color: colors.ground },
   fabSecondary: {
-    width: 44,
-    height: 44,
-    borderRadius: radius.pill,
+    width: 56,
+    height: 54,
+    borderRadius: 16,
     backgroundColor: colors.surfaceRaised,
     borderWidth: 1,
     borderColor: colors.line,

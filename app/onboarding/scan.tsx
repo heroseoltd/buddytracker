@@ -142,7 +142,12 @@ const styles = StyleSheet.create({
   ghostText: { color: colors.text, ...type.label },
   pressed: { opacity: 0.75 },
   mask: {
-    ...StyleSheet.absoluteFillObject,
+    // StyleSheet.absoluteFillObject no longer exists in this React Native version.
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
     alignItems: 'center',
     justifyContent: 'center',
     gap: space.lg,

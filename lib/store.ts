@@ -34,6 +34,7 @@ import {
   type PendingSos,
   type SosSender,
 } from '@/lib/sosOutbox';
+import { markServerOk, resetSyncHealth } from '@/lib/syncHealth';
 import { distanceM } from '@/lib/bearing';
 import { shouldKeepGpsFix } from '@/lib/gpsFilter';
 import {
@@ -375,6 +376,7 @@ export async function flushPositionQueue(): Promise<number> {
   const handlers = await getFlushHandlers();
   const n = await flushQueue(handlers);
   syncQueueDepth();
+  if (n > 0) markServerOk();
   // A flush that got through means there is signal: send any waiting alarm now
   // rather than on the next timer tick. This is also the only retry path while
   // the app is backgrounded, where JS timers are paused.
@@ -1029,6 +1031,7 @@ export function removePartyInvite(inviteId: string): void {
 /** Replace the chat transcript from a remote fetch. */
 export function applyRemoteMessages(messages: Message[]): void {
   if (!liveParty) return;
+  markServerOk();
   set({ messages, now: Date.now() });
 }
 
@@ -1773,6 +1776,8 @@ export async function updateMyProfile(opts: {
 }): Promise<{ avatarUrl: string | null; displayName: string }> {
   const name = opts.displayName.trim().slice(0, 40);
   if (!name) throw new Error('Name required');
+  // Remember it for the next trip you start or join.
+  void import('@/lib/myName').then(({ setMyName }) => setMyName(name));
 
   let avatarUrl: string | null =
     state.memberships.find((m) => m.userId === state.selfId)?.avatarUrl ?? null;
@@ -1910,6 +1915,7 @@ export function removeRemoteMarker(markerId: string): void {
  */
 export function applyRemoteMemberships(memberships: Membership[]): void {
   if (!liveParty) return;
+  markServerOk();
   const prevById = new Map(state.memberships.map((m) => [m.userId, m]));
   const merged = memberships.map((m) => {
     const prev = prevById.get(m.userId);
@@ -1972,6 +1978,7 @@ export function ensureMemberStub(opts: { partyId: string; userId: string }): voi
 /** Merge one remote current_positions row into local state. */
 export function applyRemotePosition(pos: Position): void {
   if (!liveParty) return;
+  markServerOk();
   if (pos.partyId !== state.party.id) return;
 
   // Our GPS (and last-known) is the source of truth for self. A roster poll
@@ -2266,6 +2273,7 @@ async function restoreLivePartyInner(): Promise<boolean> {
 export function resetToIdle() {
   for (const t of ackTimers) clearTimeout(t);
   ackTimers = [];
+  resetSyncHealth();
   // An unsent alarm belongs to the trip being left; it must not fire later.
   stopSosRetry();
   void clearPendingSos().catch(() => {});

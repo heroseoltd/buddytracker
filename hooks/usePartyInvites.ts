@@ -1,11 +1,12 @@
 import { useMemo } from 'react';
 import { useRouter } from 'expo-router';
-import { Alert } from 'react-native';
 
 import { useStore } from '@/hooks/useParty';
 import { respondToPartyInvite } from '@/lib/partyInvites';
 import { enterLiveParty, getState, isLiveParty, leaveParty } from '@/lib/store';
 import { ensureAnonSession } from '@/lib/supabase';
+import { showDialog } from '@/lib/dialog';
+import { getMyNameSync } from '@/lib/myName';
 
 export function usePartyInvites() {
   const state = useStore();
@@ -24,7 +25,7 @@ export function usePartyInvites() {
       const invite = state.partyInvites.find((i) => i.id === inviteId);
       const result = await respondToPartyInvite(inviteId, true);
       if (result.status !== 'accepted') {
-        Alert.alert(
+        showDialog(
           'Invite',
           result.status === 'error'
             ? result.message ?? 'Could not accept'
@@ -45,7 +46,7 @@ export function usePartyInvites() {
       await leaveParty();
 
       const userId = await ensureAnonSession();
-      let displayName = 'Buddy';
+      let displayName = getMyNameSync() ?? 'Buddy';
       try {
         const { fetchProfiles } = await import('@/lib/profiles');
         const profiles = await fetchProfiles([userId]);
@@ -63,7 +64,7 @@ export function usePartyInvites() {
         role: 'member',
       });
       router.replace('/(tabs)/map');
-      Alert.alert(
+      showDialog(
         'Joined trip',
         invite
           ? `You're on ${result.partyName} with ${invite.inviterName}.`
@@ -74,7 +75,7 @@ export function usePartyInvites() {
     const decline = async (inviteId: string) => {
       const result = await respondToPartyInvite(inviteId, false);
       if (result.status !== 'declined' && result.status !== 'expired') {
-        Alert.alert(
+        showDialog(
           'Invite',
           result.status === 'error' ? result.message ?? 'Could not decline' : 'Could not decline'
         );
