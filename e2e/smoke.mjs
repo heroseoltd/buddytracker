@@ -16,11 +16,10 @@
  * Runs in demo mode: with no EXPO_PUBLIC_SUPABASE_* keys the app loads the
  * Scafell fixture party, so this needs no project and no network.
  *
- * NOT covered, deliberately: the offline write queue. Its only control lives in
- * the map tools menu, which is built on React Native's Alert.alert, and
- * react-native-web does not render that as anything clickable. Testing it needs
- * a device or a store-level test, and a check that silently passes because the
- * menu never opened would be worse than no check.
+ * NOT covered yet: the offline write queue. Its control lives in the map tools
+ * menu, which used to be React Native's Alert.alert and so was not clickable on
+ * web. Menus are in-app sheets now (lib/dialog), and this test opens that one,
+ * so a queue check can be added here.
  *
  * Browsers come from Playwright's usual location; set PW_CHROMIUM to override
  * (the Expo container keeps them under PLAYWRIGHT_BROWSERS_PATH).
@@ -63,6 +62,13 @@ await page.goto(`${BASE}/onboarding`, { waitUntil: 'networkidle' });
 await page.waitForTimeout(1800);
 await page.getByRole('button', { name: 'Start a trip' }).click();
 await page.waitForTimeout(800);
+// First trip in a fresh browser: the app asks who you are before naming the trip.
+const nameField = page.getByPlaceholder('Your name');
+if ((await nameField.count()) > 0) {
+  await nameField.fill('Tester');
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.waitForTimeout(800);
+}
 await page.getByRole('button', { name: 'Start trip', exact: true }).click();
 await page.waitForTimeout(3500);
 
@@ -70,6 +76,23 @@ check('starting a trip opens the map', page.url().endsWith('/map'));
 let text = await body();
 check('the fixture party is on the map', !text.includes('Not on a trip'));
 await shot('map');
+
+// --- menus list every option ---------------------------------------------------
+// Menus used to be Alert.alert, which Android cut to three buttons and web did
+// not draw at all. They are in-app sheets now, so this can be checked here.
+step('open the map tools sheet');
+await page.getByRole('button', { name: 'Map tools' }).click();
+await page.waitForTimeout(900);
+text = await body();
+check(
+  'map tools lists every option',
+  ['Follow a route', 'Plan a route', 'My position and grid reference', 'Map layers'].every((t) =>
+    text.includes(t)
+  )
+);
+await shot('map-tools');
+await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+await page.waitForTimeout(600);
 
 // --- SOS: releasing early must not fire --------------------------------------
 // The property that matters most in the app. A tap-to-fire SOS sends a party
