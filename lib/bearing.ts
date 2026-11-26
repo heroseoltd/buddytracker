@@ -41,6 +41,45 @@ export function bearingDeg(a: LatLng, b: LatLng): number {
   return (toDeg(Math.atan2(y, x)) + 360) % 360;
 }
 
+/** Bearing of the last usable segment of an `[lng, lat]` polyline. */
+export function polylineEndBearingDeg(coords: [number, number][]): number | null {
+  if (coords.length < 2) return null;
+  const end = coords[coords.length - 1];
+  const to = { lat: end[1], lng: end[0] };
+  for (let i = coords.length - 2; i >= 0; i--) {
+    const from = { lat: coords[i][1], lng: coords[i][0] };
+    if (distanceM(from, to) >= 6) return bearingDeg(from, to);
+  }
+  const start = coords[0];
+  if (start[0] === end[0] && start[1] === end[1]) return null;
+  return bearingDeg({ lat: start[1], lng: start[0] }, to);
+}
+
+/** Point `distanceM` from `from` along `bearingDeg` (initial, spherical). */
+export function destinationPoint(
+  from: LatLng,
+  bearingDegValue: number,
+  distanceMValue: number
+): LatLng {
+  const dR = distanceMValue / EARTH_RADIUS_M;
+  const br = toRad(bearingDegValue);
+  const lat1 = toRad(from.lat);
+  const lng1 = toRad(from.lng);
+  const lat2 = Math.asin(
+    Math.sin(lat1) * Math.cos(dR) + Math.cos(lat1) * Math.sin(dR) * Math.cos(br)
+  );
+  const lng2 =
+    lng1 +
+    Math.atan2(
+      Math.sin(br) * Math.sin(dR) * Math.cos(lat1),
+      Math.cos(dR) - Math.sin(lat1) * Math.sin(lat2)
+    );
+  return {
+    lat: toDeg(lat2),
+    lng: ((toDeg(lng2) + 540) % 360) - 180,
+  };
+}
+
 const COMPASS_POINTS = [
   'N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE',
   'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW',
@@ -87,6 +126,21 @@ export function toLocalPlane(origin: LatLng, point: LatLng): { east: number; nor
   return {
     east: (point.lng - origin.lng) * perLng,
     north: (point.lat - origin.lat) * perLat,
+  };
+}
+
+/** Inverse of toLocalPlane — metres east/north → lat/lng (good enough for map taps). */
+export function fromLocalPlane(
+  origin: LatLng,
+  east: number,
+  north: number
+): LatLng {
+  const { perLat } = metresPerDegree(origin.lat);
+  const lat = origin.lat + north / perLat;
+  const { perLng } = metresPerDegree((origin.lat + lat) / 2);
+  return {
+    lat,
+    lng: origin.lng + east / perLng,
   };
 }
 

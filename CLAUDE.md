@@ -22,7 +22,7 @@ right answer.
 | Navigation | Expo Router | File-based routing maps cleanly onto the five tabs and the buddy detail dynamic route |
 | Backend | Supabase (Postgres, Realtime, Auth, Storage, Edge Functions) | Covers location sync, chat and SOS with no custom server to run |
 | Maps | Mapbox (`@rnmapbox/maps`) | Approved. Free tier covers development. Its offline region support is the most production-ready option for RN today. **Verify the offline-download quota terms before Phase 6 — it is metered separately from map loads.** MapLibre is the escape hatch if pricing becomes a problem |
-| Background location | `react-native-background-geolocation` (Transistorsoft) — assume this is needed | Commercial licence, **budget for it**. See Phase 0: `expo-location` alone is unlikely to meet the reliability bar. Start on `expo-location` + `expo-task-manager` only if Phase 0 proves it sufficient |
+| Background location | `expo-location` + `expo-task-manager` (provisional) | Phase 0 walk deferred — see `DECISION.md`. Build on Expo for Phase 1–2; re-run section 8 / `docs/background-location-test.md` in Phase 3. Adopt Transistorsoft only if that fails |
 | Push notifications | Expo Notifications (wraps FCM/APNs) | Android needs an FCM v1 service account key configured in EAS |
 | Crash/error reporting | Sentry (`@sentry/react-native`), from Phase 1 | Not optional for an app people take up a hill |
 | Watch mode viewer | Static web page (Vite + plain fetch), hosted separately (Vercel/Netlify) | Friends and family shouldn't install anything. Note: it calls one Edge Function, it does **not** get a Supabase client |
@@ -30,11 +30,9 @@ right answer.
 
 ### Native build decision
 
-`npx expo prebuild` generates `ios/` and `android/`. **Decide before Phase 1 whether
-these are committed.** Default: do *not* commit them (Continuous Native Generation),
-express all native config through `app.config.ts` plugins. Changing this later is
-painful. If Transistorsoft's setup forces manual native edits, switch to bare and
-commit — but make that call once, deliberately.
+**Decided:** Continuous Native Generation — do *not* commit `ios/` / `android/`.
+Express native config through `app.config.ts` plugins. Revisit only if
+Transistorsoft (or another native module) forces manual native edits.
 
 ---
 
@@ -335,18 +333,10 @@ Haversine plus initial-bearing formula. No dependency needed.
 
 Each phase is a working, testable build.
 
-**Phase 0 — Background location spike (do this first).** *Instrument built; walk test
-outstanding.*
-A throwaway app that does nothing but log background location fixes to local storage.
-Take it on one real walk per OS. This is the highest-risk unknown in the project, the
-fallback costs money and changes the native build setup, and every later phase sits on
-top of it. Decide `expo-location` vs Transistorsoft here, before writing product code.
-See section 8 for what counts as passing.
-
-Lives in `spike-background-location/` — see its `TEST-PROTOCOL.md` for the build
-profile, device matrix, walk script and decision rule. Record the outcome in
-`DECISION.md` at the repo root, update the background-location row in section 1 to
-state the decision rather than the assumption, then delete the spike directory.
+**Phase 0 — Background location spike.** *Closed provisionally — walk deferred.*
+Decision recorded in `DECISION.md`: proceed with `expo-location` +
+`expo-task-manager`. Walk protocol preserved in `docs/background-location-test.md`
+for the Phase 3 real-app re-test. Spike directory removed.
 
 **Phase 1 — Party and map skeleton.** *Backend done. App shell built against fixture
 data; Supabase and Mapbox not yet wired in.*
@@ -362,46 +352,59 @@ The app shell is built and runs on fixture data — all five tabs, buddy detail,
 onboarding, press-and-hold SOS, pause-sharing, and a simulated offline queue. `lib/`
 holds the real bearing and altitude maths; `lib/store.ts` is the seam the Supabase
 client replaces, and the hooks read from it and nothing else so the screens shouldn't
-change. The map is a tile-free relative-position view standing in for Mapbox.
+change. The map uses Mapbox outdoor tiles when `EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN` is set
+(`@rnmapbox/maps` on native, `mapbox-gl` on web); otherwise the relative-position
+SVG stand-in. Pins still come from fixture data.
 
-What remains for Phase 1: the Supabase client behind `lib/store.ts`, a real
-`lib/queue.ts`, `expo-location`, Sentry, and the `notify-sos` /
-`get-party-watch-data` Edge Functions.
+What remains for Phase 1 after this pass: apply schema to a live Supabase project,
+set `EXPO_PUBLIC_SUPABASE_*`, deploy `notify-sos` + webhook, and a Sentry DSN.
+`get-party-watch-data` is deferred to Phase 5 (see `supabase/functions/`).
 
-**Phase 2 — Buddy detail and distance list.**
+**Phase 2 — Buddy detail and distance list.** *UI + maths done; live sensors wired.*
 Buddies tab, compass/distance/altitude detail screen, barometer-vs-GPS altitude logic
-including the pressure-differential path.
+including the pressure-differential path. `lib/barometer.ts` + `expo-battery` feed
+foreground fixes; Profile reports real barometer availability. Web live parties seed
+synthetic pressure so the differential path is demoable without hardware.
 
-**Phase 3 — SOS and background location.**
-Manual SOS (press-and-hold), acknowledgements, emergency-call shortcut, the
-`sos_posts_system_message` trigger, the `notify-sos` Edge Function and push token
-registration, background location integration with the adaptive interval. Run the full
-section 8 test suite here against the real app.
+**Phase 3 — SOS and background location.** *In-app path wired; walk re-test deferred.*
+Manual SOS (press-and-hold), acknowledgements + resolve against Supabase, Call 112,
+Realtime on `sos_events` / `sos_acknowledgements`, `notify-sos` webhook, push channel
+`sos`, adaptive intervals, and `expo-task-manager` background location (needs a native
+rebuild). Run `docs/background-location-test.md` on real devices before calling
+background tracking done.
 
-**Phase 4 — Chat.**
-Chat tab, presets plus free text. System messages already arrive from the Phase 3
-trigger.
+**Phase 4 — Chat.** *Live send + Realtime wired.*
+Chat tab, presets plus free text. System messages arrive from the SOS trigger via
+Realtime on `messages`.
 
-**Phase 5 — Friends & family watch mode.**
-`watch_links`, `get-party-watch-data` Edge Function, the `web-watch/` viewer, and the
-two opt-in toggles (share progress, notify on SOS) with working revocation.
+**Phase 5 — Friends & family watch mode.** *Wired.*
+`watch_links` create/revoke + notify toggle in Profile, `get-party-watch-data`
+Edge Function, and `web-watch/` Vite viewer (plain fetch, poll). Set
+`EXPO_PUBLIC_WATCH_BASE_URL` and `web-watch` `VITE_SUPABASE_URL`.
 
-**Phase 6 — Offline maps and no-movement check-in.**
-Mapbox offline region download, no-movement check-in timer and alert.
+**Phase 6 — Offline maps and no-movement check-in.** *Wired.*
+Map chip downloads a Mapbox offline pack around the party (native only; web shows
+online-only). Alerts tab has no-movement check-in toggle + timeout; stillness opens
+an “Are you OK?” prompt, local notification, and auto-escalates to a `no_movement`
+SOS if ignored. Needs a native rebuild for offline packs on device.
 
-**Phase 7 — Map markers.**
-`map_markers`, quick-add UI, category icons.
+**Phase 7 — Map markers.** *Wired.*
+`map_markers` fetch + Realtime, quick-add FAB on the map, optional note (hide from
+party via private notes), category icon or photo pin (Storage `marker-images`),
+tap to remove (author or owner). Pins sync across the live party.
 
 **Phase 8 (later, not MVP).**
 Garmin inReach / satellite SOS, Bluetooth mesh fallback (`off_grid_relay` SOS type is
-reserved for this), subscription billing.
+reserved for this), subscription billing, **GPX upload** (import a planned route or past
+track as a map overlay / breadcrumb source).
 
 ---
 
 ## 8. Background location test criteria
 
-This is the one part of the app where "works on my phone" isn't evidence. Run in
-Phase 0 for the go/no-go, and again in Phase 3 against the real app.
+This is the one part of the app where "works on my phone" isn't evidence. Phase 0
+walk was deferred (`DECISION.md`); run this suite in Phase 3 against the real app.
+Full walk script: `docs/background-location-test.md`.
 
 - **Survives screen lock**, on both a recent and an older device per OS.
 - **Recovers after force-quit** — note the corrected wording. On iOS, when the *user*

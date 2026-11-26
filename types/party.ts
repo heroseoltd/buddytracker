@@ -5,7 +5,18 @@
 
 export type AltitudeSource = 'barometer' | 'gps';
 
-export type MarkerType = 'hazard' | 'water' | 'camp' | 'viewpoint';
+export type MarkerType =
+  | 'hazard'
+  | 'water'
+  | 'camp'
+  | 'viewpoint'
+  | 'meet_here'
+  | 'cars'
+  | 'summit'
+  | 'bail_out';
+
+/** Quick status shown on the map / buddy list. */
+export type MemberStatus = 'resting' | 'at_camp' | 'going_ahead' | 'turning_back';
 
 export type MessageType = 'free_text' | 'preset' | 'system';
 
@@ -18,6 +29,15 @@ export type Party = {
   createdBy: string;
   createdAt: number;
   expiresAt: number | null;
+  /** Shared trip notes (party-visible). */
+  briefNotes: string | null;
+  /** Planned meet / start time. */
+  meetAt: number | null;
+  /** Expected return time. */
+  returnBy: number | null;
+  /** Party-visible contact — app never auto-dials. */
+  emergencyContactName: string | null;
+  emergencyContactPhone: string | null;
 };
 
 export type Membership = {
@@ -26,8 +46,25 @@ export type Membership = {
   displayName: string;
   role: 'owner' | 'member';
   isSharing: boolean;
+  /** Optional quick status shared with the party. */
+  status: MemberStatus | null;
+  /** Public profile avatar URL when set. */
+  avatarUrl: string | null;
   joinedAt: number;
   leftAt: number | null;
+};
+
+/** App-wide community pin (not limited to one trip). */
+export type CommunityMarker = {
+  id: string;
+  userId: string;
+  type: MarkerType;
+  note: string | null;
+  imageUrl: string | null;
+  imagePath: string | null;
+  lat: number;
+  lng: number;
+  createdAt: number;
 };
 
 export type Position = {
@@ -58,6 +95,12 @@ export type SosEvent = {
   lng: number | null;
   resolvedAt: number | null;
   createdAt: number;
+  /**
+   * Local only — never comes from the server. 'pending': raised on this phone
+   * and not yet confirmed by the server, so the party has NOT been alerted.
+   * 'failed': the server refused it. Absent once delivered.
+   */
+  delivery?: 'pending' | 'failed';
 };
 
 export type SosAcknowledgement = {
@@ -73,6 +116,36 @@ export type Message = {
   text: string;
   type: MessageType;
   createdAt: number;
+  /** How the message arrived — BLE nearby vs network. */
+  via?: 'ble' | 'net';
+};
+
+/** One member has seen one chat message (shown as a coloured read dot). */
+export type MessageRead = {
+  messageId: string;
+  userId: string;
+  partyId: string;
+  readAt: number;
+};
+
+export type PartyInviteStatus =
+  | 'pending'
+  | 'accepted'
+  | 'declined'
+  | 'cancelled'
+  | 'expired';
+
+/** Directed invite to a known Trailmates user — surfaces in-app for Accept/Decline. */
+export type PartyInvite = {
+  id: string;
+  partyId: string;
+  partyName: string;
+  inviterId: string;
+  inviterName: string;
+  inviteeId: string;
+  status: PartyInviteStatus;
+  createdAt: number;
+  expiresAt: number;
 };
 
 export type MapMarker = {
@@ -80,10 +153,29 @@ export type MapMarker = {
   partyId: string;
   userId: string | null;
   type: MarkerType;
+  /** Party-visible note; null when hidden from others (author may still see it). */
   note: string | null;
+  /** When true, other members do not see the note. */
+  noteHidden: boolean;
+  /** Public Storage URL when a photo was attached; otherwise use category icon. */
+  imageUrl: string | null;
+  /** Storage object path (for delete). */
+  imagePath: string | null;
   lat: number;
   lng: number;
   createdAt: number;
+  /** When set on meet_here, this is an active rally target. */
+  rallyAt: number | null;
+};
+
+/** One crumb on a member's path — demo stand-in for location_pings. */
+export type TrailPoint = {
+  lat: number;
+  lng: number;
+  /** Metres above ellipsoid / MSL depending on source — null when unknown. */
+  altitude: number | null;
+  recordedAt: number;
+  accuracy?: number | null;
 };
 
 /** A member joined to their latest position — what the list and map render. */

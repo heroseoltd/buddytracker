@@ -1,29 +1,79 @@
-import { useRouter } from 'expo-router';
-import { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { extractInviteCode } from '@/lib/invite';
 import { PARTY } from '@/lib/mockData';
+import { enterLiveParty, leaveParty } from '@/lib/store';
+import { ensureAnonSession, hasSupabaseConfig, joinPartyRemote } from '@/lib/supabase';
 import { colors, radius, space, type } from '@/lib/theme';
 
 export default function JoinScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ code?: string | string[] }>();
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  const submit = () => {
-    const normalised = code.trim().toUpperCase();
+  // Prefill from deep link / query: buddytracker://onboarding/join?code=…
+  useEffect(() => {
+    const raw = Array.isArray(params.code) ? params.code[0] : params.code;
+    if (!raw) return;
+    const extracted = extractInviteCode(String(raw));
+    if (extracted) setCode(extracted);
+  }, [params.code]);
 
-    // Mirrors join_party()'s statuses. The real call is a single RPC that
-    // returns 'joined' | 'invalid_or_expired_code' | 'rate_limited'.
+  const submit = async () => {
+    const normalised = extractInviteCode(code) ?? code.trim().toUpperCase();
+    setError(null);
+
     if (normalised.length < 8) {
       setError('Codes are 8 characters.');
       return;
     }
-    if (normalised !== PARTY.inviteCode) {
-      setError('That code is not valid, or the trip has expired.');
+
+    if (!hasSupabaseConfig()) {
+      if (normalised !== PARTY.inviteCode) {
+        setError('That code is not valid, or the trip has expired.');
+        return;
+      }
+      const { enterFixtureDemo } = await import('@/lib/store');
+      enterFixtureDemo();
+      router.replace('/(tabs)/map');
       return;
     }
-    router.replace('/(tabs)/map');
+
+    setBusy(true);
+    try {
+      await leaveParty();
+      const userId = await ensureAnonSession();
+      const result = await joinPartyRemote(normalised, 'Buddy');
+      if (result.status === 'joined' && result.partyId) {
+        enterLiveParty({
+          partyId: result.partyId,
+          inviteCode: normalised,
+          partyName: 'Trip',
+          userId,
+          displayName: 'Buddy',
+          role: 'member',
+        });
+        router.replace('/(tabs)/map');
+        return;
+      }
+      if (result.status === 'rate_limited') {
+        setError('Too many attempts. Wait a minute and try again.');
+        return;
+      }
+      if (result.status === 'not_authenticated') {
+        setError('Could not sign in this device. Try again.');
+        return;
+      }
+      setError('That code is not valid, or the trip has expired.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Join failed');
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -32,32 +82,49 @@ export default function JoinScreen() {
       <TextInput
         value={code}
         onChangeText={(t) => {
-          setCode(t);
+          setCode(t.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8));
           setError(null);
         }}
-        placeholder={PARTY.inviteCode}
+        placeholder={hasSupabaseConfig() ? 'K7QP2M4X' : PARTY.inviteCode}
         placeholderTextColor={colors.textFaint}
         autoCapitalize="characters"
         autoCorrect={false}
         maxLength={8}
         style={styles.input}
         accessibilityLabel="Trip code"
-        onSubmitEditing={submit}
+        onSubmitEditing={() => void submit()}
       />
 
       <Text style={styles.hint}>
         Eight characters, no I, L, O or U — so nothing is ambiguous when it's read aloud in the
-        wind. For this demo, use {PARTY.inviteCode}.
+        wind. Paste a Trailmates invite link here if you have one.
+        {hasSupabaseConfig()
+          ? ''
+          : ` For this demo, use ${PARTY.inviteCode}.`}
       </Text>
 
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
       <Pressable
-        onPress={submit}
+        onPress={() => void submit()}
         accessibilityRole="button"
+        disabled={busy}
         style={({ pressed }) => [styles.primary, pressed && styles.pressed]}
       >
-        <Text style={styles.primaryText}>Join trip</Text>
+        {busy ? (
+          <ActivityIndicator color="#fff" />
+        ) : (
+          <Text style={styles.primaryText}>Join trip</Text>
+        )}
+      </Pressable>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Scan QR to join"
+        onPress={() => router.push('/onboarding/scan')}
+        style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}
+      >
+        <Text style={styles.secondaryText}>Scan QR instead</Text>
       </Pressable>
     </View>
   );
@@ -86,7 +153,20 @@ const styles = StyleSheet.create({
     paddingVertical: space.lg,
     alignItems: 'center',
     marginTop: space.sm,
+    minHeight: 56,
+    justifyContent: 'center',
   },
   primaryText: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  secondary: {
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    paddingVertical: space.lg,
+    alignItems: 'center',
+    minHeight: 56,
+    justifyContent: 'center',
+  },
+  secondaryText: { color: colors.text, fontSize: 16, fontWeight: '600' },
   pressed: { opacity: 0.75 },
 });

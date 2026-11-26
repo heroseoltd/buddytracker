@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-import { getState, setOnline, setSharing, subscribe } from '@/lib/store';
+import { getState, setOnline, setSharing, subscribe, isOnTrip } from '@/lib/store';
 
 /** Every other hook builds on this. Returns the whole store snapshot. */
 export function useStore() {
@@ -20,5 +20,6 @@ export function useParty() {
     isOnline: state.isOnline,
     setOnline,
     queuedWrites: state.queuedWrites,
+    onTrip: isOnTrip(),
   };
 }

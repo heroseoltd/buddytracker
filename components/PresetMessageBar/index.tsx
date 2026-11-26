@@ -26,7 +26,9 @@ export function PresetMessageBar({
           accessibilityRole="button"
           style={({ pressed }) => [styles.chip, pressed && styles.pressed]}
         >
-          <Text style={styles.text}>{preset}</Text>
+          <Text style={styles.text} numberOfLines={1} maxFontSizeMultiplier={1.2}>
+            {preset}
+          </Text>
         </Pressable>
       ))}
     </ScrollView>
@@ -36,6 +38,8 @@ export function PresetMessageBar({
 const styles = StyleSheet.create({
   row: { gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.sm },
   chip: {
+    flexGrow: 0,
+    flexShrink: 0,
     backgroundColor: colors.surfaceRaised,
     borderWidth: 1,
     borderColor: colors.line,
@@ -44,5 +48,9 @@ const styles = StyleSheet.create({
     paddingVertical: space.md,
   },
   pressed: { opacity: 0.7 },
-  text: { color: colors.text, ...type.label },
+  text: {
+    color: colors.text,
+    ...type.label,
+    includeFontPadding: false,
+  },
 });

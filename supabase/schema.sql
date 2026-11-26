@@ -18,7 +18,15 @@ create table parties (
   invite_code text unique not null,
   created_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now(),
-  expires_at timestamptz
+  expires_at timestamptz,
+  -- Shared trip brief (any member may update via set_party_brief).
+  brief_notes text check (brief_notes is null or length(brief_notes) <= 500),
+  meet_at timestamptz,
+  return_by timestamptz,
+  emergency_contact_name text
+    check (emergency_contact_name is null or length(trim(emergency_contact_name)) <= 80),
+  emergency_contact_phone text
+    check (emergency_contact_phone is null or length(trim(emergency_contact_phone)) <= 40)
 );
 
 create table memberships (
@@ -28,6 +36,8 @@ create table memberships (
   role text not null default 'member' check (role in ('owner', 'member')),
   -- Lets a user go dark without leaving the party.
   is_sharing boolean not null default true,
+  -- Quick status presets shared with the party (null = none).
+  status text check (status is null or status in ('resting', 'at_camp', 'going_ahead', 'turning_back')),
   joined_at timestamptz not null default now(),
   -- Soft leave. A hard delete would orphan the current_positions row.
   left_at timestamptz,
@@ -105,6 +115,43 @@ create table messages (
 );
 create index messages_party_time on messages (party_id, created_at desc);
 
+-- Directed invites to a known Trailmates user (past hiking buddy). Not a
+-- guessable public code — car-park joins still use parties.invite_code.
+create table party_invites (
+  id uuid primary key default gen_random_uuid(),
+  party_id uuid not null references parties(id) on delete cascade,
+  inviter_id uuid not null references auth.users(id) on delete cascade,
+  invitee_id uuid not null references auth.users(id) on delete cascade,
+  -- Denormalised so invitees (not yet members) can render the card under RLS.
+  party_name text not null default 'Trip',
+  inviter_name text not null default 'Someone',
+  status text not null default 'pending'
+    check (status in ('pending', 'accepted', 'declined', 'cancelled', 'expired')),
+  created_at timestamptz not null default now(),
+  responded_at timestamptz,
+  expires_at timestamptz not null default (now() + interval '48 hours'),
+  constraint party_invites_not_self check (inviter_id <> invitee_id)
+);
+create unique index party_invites_pending_unique
+  on party_invites (party_id, invitee_id)
+  where status = 'pending';
+create index party_invites_invitee_pending
+  on party_invites (invitee_id, created_at desc)
+  where status = 'pending';
+create index party_invites_party on party_invites (party_id, created_at desc);
+
+-- Who has opened chat and seen a message. Junction table (not an array) so two
+-- readers in the same second don't clobber each other under RLS.
+create table message_reads (
+  message_id bigint not null references messages(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  party_id uuid not null references parties(id) on delete cascade,
+  read_at timestamptz not null default now(),
+  primary key (message_id, user_id)
+);
+create index message_reads_party on message_reads (party_id, read_at desc);
+create index message_reads_message on message_reads (message_id);
+
 create table watch_links (
   id uuid primary key default gen_random_uuid(),
   party_id uuid not null references parties(id) on delete cascade,
@@ -121,13 +168,66 @@ create table map_markers (
   id uuid primary key default gen_random_uuid(),
   party_id uuid not null references parties(id) on delete cascade,
   user_id uuid references auth.users(id) on delete set null,
-  type text not null check (type in ('hazard', 'water', 'camp', 'viewpoint')),
+  type text not null check (type in (
+    'hazard', 'water', 'camp', 'viewpoint',
+    'meet_here', 'cars', 'summit', 'bail_out'
+  )),
+  -- Party-visible note. Null when the author hid the note (see private notes).
   note text check (note is null or length(note) <= 200),
+  note_hidden boolean not null default false,
+  -- Storage path in bucket marker-images, e.g. {party_id}/{marker_id}.jpg
+  image_path text,
+  lat double precision not null check (lat between -90 and 90),
+  lng double precision not null check (lng between -180 and 180),
+  created_at timestamptz not null default now(),
+  -- When set on meet_here, this pin is an active party rally.
+  rally_at timestamptz
+);
+create index map_markers_party on map_markers (party_id);
+
+-- App-wide community pins (camps, water, etc.) — any signed-in user can read nearby.
+create table community_markers (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  type text not null check (type in (
+    'hazard', 'water', 'camp', 'viewpoint',
+    'meet_here', 'cars', 'summit', 'bail_out'
+  )),
+  note text check (note is null or length(note) <= 200),
+  image_path text,
   lat double precision not null check (lat between -90 and 90),
   lng double precision not null check (lng between -180 and 180),
   created_at timestamptz not null default now()
 );
-create index map_markers_party on map_markers (party_id);
+create index community_markers_geo on community_markers (lat, lng);
+create index community_markers_user on community_markers (user_id);
+
+-- Public profile (name + avatar) for map pins.
+create table profiles (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  display_name text not null check (length(trim(display_name)) between 1 and 40),
+  avatar_path text,
+  updated_at timestamptz not null default now()
+);
+
+-- Shared GPX / planned route overlays for the whole party.
+create table route_overlays (
+  id uuid primary key default gen_random_uuid(),
+  party_id uuid not null references parties(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null check (length(trim(name)) between 1 and 80),
+  coordinates jsonb not null,
+  created_at timestamptz not null default now(),
+  constraint route_overlays_coords_array check (jsonb_typeof(coordinates) = 'array')
+);
+create index route_overlays_party on route_overlays (party_id);
+
+-- Author-only note text when note_hidden. Cascades with the marker.
+create table map_marker_private_notes (
+  marker_id uuid primary key references map_markers(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  note text not null check (length(note) <= 200)
+);
 
 create table push_tokens (
   user_id uuid primary key references auth.users(id) on delete cascade,
@@ -212,6 +312,16 @@ as $$
   select party_id from sos_events where id = p_sos_event_id;
 $$;
 
+create or replace function public.message_party(p_message_id bigint)
+returns uuid
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select party_id from messages where id = p_message_id;
+$$;
+
 -- ---------------------------------------------------------------------------
 -- Invite codes
 --
@@ -227,6 +337,7 @@ $$;
 create or replace function public.generate_invite_code(p_length int default 8)
 returns text
 language plpgsql
+set search_path = public, extensions
 as $$
 declare
   v_alphabet constant text := '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -259,7 +370,7 @@ create or replace function public.create_party(
 returns table (party_id uuid, invite_code text)
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 declare
   v_code text;
@@ -373,6 +484,206 @@ begin
 end;
 $$;
 
+create or replace function public.invite_to_party(p_party_id uuid, p_invitee_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_id uuid;
+  v_party_name text;
+  v_inviter_name text;
+begin
+  if v_uid is null then
+    return jsonb_build_object('status', 'not_authenticated');
+  end if;
+
+  if p_invitee_id is null or p_invitee_id = v_uid then
+    return jsonb_build_object('status', 'invalid_invitee');
+  end if;
+
+  if not public.is_party_member(p_party_id) then
+    return jsonb_build_object('status', 'not_a_member');
+  end if;
+
+  select name into v_party_name from parties
+  where id = p_party_id
+    and (expires_at is null or expires_at > now());
+  if v_party_name is null then
+    return jsonb_build_object('status', 'party_unavailable');
+  end if;
+
+  if exists (
+    select 1 from memberships
+    where party_id = p_party_id and user_id = p_invitee_id and left_at is null
+  ) then
+    return jsonb_build_object('status', 'already_member');
+  end if;
+
+  select display_name into v_inviter_name
+  from memberships
+  where party_id = p_party_id and user_id = v_uid and left_at is null;
+
+  v_inviter_name := coalesce(v_inviter_name, 'Someone');
+
+  insert into party_invites (party_id, inviter_id, invitee_id, party_name, inviter_name)
+  values (p_party_id, v_uid, p_invitee_id, v_party_name, v_inviter_name)
+  on conflict (party_id, invitee_id) where status = 'pending'
+  do update set
+    inviter_id = excluded.inviter_id,
+    party_name = excluded.party_name,
+    inviter_name = excluded.inviter_name,
+    created_at = now(),
+    expires_at = now() + interval '48 hours',
+    responded_at = null
+  returning id into v_id;
+
+  return jsonb_build_object(
+    'status', 'invited',
+    'invite_id', v_id,
+    'party_name', v_party_name,
+    'inviter_name', v_inviter_name
+  );
+end;
+$$;
+
+create or replace function public.respond_party_invite(p_invite_id uuid, p_accept boolean)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_inv party_invites%rowtype;
+  v_party parties%rowtype;
+  v_display text;
+begin
+  if v_uid is null then
+    return jsonb_build_object('status', 'not_authenticated');
+  end if;
+
+  select * into v_inv from party_invites where id = p_invite_id for update;
+  if not found then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+
+  if v_inv.invitee_id <> v_uid then
+    return jsonb_build_object('status', 'forbidden');
+  end if;
+
+  if v_inv.status <> 'pending' then
+    return jsonb_build_object('status', 'not_pending', 'invite_status', v_inv.status);
+  end if;
+
+  if v_inv.expires_at is not null and v_inv.expires_at <= now() then
+    update party_invites set status = 'expired', responded_at = now() where id = v_inv.id;
+    return jsonb_build_object('status', 'expired');
+  end if;
+
+  if not p_accept then
+    update party_invites
+    set status = 'declined', responded_at = now()
+    where id = v_inv.id;
+    return jsonb_build_object('status', 'declined');
+  end if;
+
+  select * into v_party from parties where id = v_inv.party_id;
+  if not found or (v_party.expires_at is not null and v_party.expires_at <= now()) then
+    update party_invites set status = 'expired', responded_at = now() where id = v_inv.id;
+    return jsonb_build_object('status', 'party_unavailable');
+  end if;
+
+  select coalesce(
+    (select display_name from profiles where user_id = v_uid),
+    (select display_name from memberships where user_id = v_uid order by joined_at desc limit 1),
+    'Buddy'
+  ) into v_display;
+
+  insert into memberships (party_id, user_id, display_name)
+  values (v_inv.party_id, v_uid, v_display)
+  on conflict (party_id, user_id) do update
+    set display_name = excluded.display_name,
+        left_at = null;
+
+  update party_invites
+  set status = 'accepted', responded_at = now()
+  where id = v_inv.id;
+
+  update party_invites
+  set status = 'cancelled', responded_at = now()
+  where party_id = v_inv.party_id
+    and invitee_id = v_uid
+    and status = 'pending'
+    and id <> v_inv.id;
+
+  return jsonb_build_object(
+    'status', 'accepted',
+    'party_id', v_party.id,
+    'invite_code', v_party.invite_code,
+    'party_name', v_party.name
+  );
+end;
+$$;
+
+-- Trip brief: any member may update (parties UPDATE policy is owner-only).
+create or replace function public.set_party_brief(
+  p_party_id uuid,
+  p_brief_notes text default null,
+  p_meet_at timestamptz default null,
+  p_return_by timestamptz default null,
+  p_emergency_contact_name text default null,
+  p_emergency_contact_phone text default null
+)
+returns public.parties
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_row public.parties;
+  v_notes text;
+  v_name text;
+  v_phone text;
+begin
+  if auth.uid() is null then
+    raise exception 'not_authenticated' using errcode = '28000';
+  end if;
+  if not public.is_party_member(p_party_id) then
+    raise exception 'not_a_member' using errcode = '42501';
+  end if;
+
+  v_notes := nullif(btrim(coalesce(p_brief_notes, '')), '');
+  if v_notes is not null and char_length(v_notes) > 500 then
+    raise exception 'brief_notes_too_long';
+  end if;
+
+  v_name := nullif(btrim(coalesce(p_emergency_contact_name, '')), '');
+  if v_name is not null and char_length(v_name) > 80 then
+    raise exception 'emergency_contact_name_too_long';
+  end if;
+
+  v_phone := nullif(btrim(coalesce(p_emergency_contact_phone, '')), '');
+  if v_phone is not null and char_length(v_phone) > 40 then
+    raise exception 'emergency_contact_phone_too_long';
+  end if;
+
+  update public.parties
+  set
+    brief_notes = v_notes,
+    meet_at = p_meet_at,
+    return_by = p_return_by,
+    emergency_contact_name = v_name,
+    emergency_contact_phone = v_phone
+  where id = p_party_id
+  returning * into v_row;
+
+  return v_row;
+end;
+$$;
+
 -- The Profile "delete my data" path. Must actually work — this is continuous
 -- location history on UK users.
 create or replace function public.delete_my_data()
@@ -396,7 +707,11 @@ begin
   delete from location_pings where user_id = v_uid;
   delete from current_positions where user_id = v_uid;
   delete from sos_acknowledgements where user_id = v_uid;
+  delete from message_reads where user_id = v_uid;
+  delete from party_invites where inviter_id = v_uid or invitee_id = v_uid;
   delete from map_markers where user_id = v_uid;
+  delete from community_markers where user_id = v_uid;
+  delete from profiles where user_id = v_uid;
   delete from messages where user_id = v_uid;
   delete from push_tokens where user_id = v_uid;
   delete from sos_events where user_id = v_uid;
@@ -518,6 +833,50 @@ create trigger push_tokens_touch
   before insert or update on push_tokens
   for each row execute function public.touch_updated_at();
 
+-- What a client may change on a membership row directly. RLS decides which rows
+-- may be updated but cannot compare OLD with NEW, so without this any member
+-- could set role = 'owner' on their own row, and a removed member could clear
+-- their own left_at.
+--
+-- Deliberately NOT security definer: current_user is then `authenticated` for a
+-- direct client write and the function owner inside join_party() /
+-- leave_party() / respond_party_invite(), which stay trusted.
+create or replace function public.guard_membership_update()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if current_user not in ('authenticated', 'anon') then
+    return new;
+  end if;
+
+  if new.party_id is distinct from old.party_id
+     or new.user_id is distinct from old.user_id
+     or new.joined_at is distinct from old.joined_at then
+    raise exception 'membership identity columns cannot be changed'
+      using errcode = '42501';
+  end if;
+
+  if new.role is distinct from old.role then
+    raise exception 'membership role cannot be changed directly'
+      using errcode = '42501';
+  end if;
+
+  -- Leaving (null -> timestamp) is fine. Coming back goes through join_party().
+  if old.left_at is not null and new.left_at is distinct from old.left_at then
+    raise exception 'rejoining goes through join_party()'
+      using errcode = '42501';
+  end if;
+
+  return new;
+end;
+$$;
+
+create trigger memberships_guard_update
+  before update on memberships
+  for each row execute function public.guard_membership_update();
+
 -- ---------------------------------------------------------------------------
 -- Row Level Security
 -- ---------------------------------------------------------------------------
@@ -529,8 +888,14 @@ alter table location_pings        enable row level security;
 alter table sos_events            enable row level security;
 alter table sos_acknowledgements  enable row level security;
 alter table messages              enable row level security;
+alter table message_reads         enable row level security;
+alter table party_invites         enable row level security;
 alter table watch_links           enable row level security;
 alter table map_markers           enable row level security;
+alter table community_markers     enable row level security;
+alter table profiles              enable row level security;
+alter table route_overlays        enable row level security;
+alter table map_marker_private_notes enable row level security;
 alter table push_tokens           enable row level security;
 alter table join_attempts         enable row level security;
 
@@ -602,6 +967,24 @@ create policy messages_insert on messages
     and type in ('free_text', 'preset')
   );
 
+-- message_reads: insert-only from clients, always as yourself.
+create policy message_reads_select on message_reads
+  for select using (public.is_party_member(party_id));
+create policy message_reads_insert on message_reads
+  for insert with check (
+    user_id = auth.uid()
+    and public.is_party_member(party_id)
+    and party_id = public.message_party(message_id)
+  );
+
+-- party_invites: read for invitee/inviter/party; writes only via RPCs.
+create policy party_invites_select on party_invites
+  for select using (
+    invitee_id = auth.uid()
+    or inviter_id = auth.uid()
+    or public.is_party_member(party_id)
+  );
+
 -- watch_links: owner-only, and never reachable by anon. Watch mode goes through
 -- the get-party-watch-data Edge Function using the service role, so that a code
 -- cannot be brute-forced against the table.
@@ -625,6 +1008,40 @@ create policy map_markers_update on map_markers
 create policy map_markers_delete on map_markers
   for delete using (user_id = auth.uid() or public.is_party_owner(party_id));
 
+-- community_markers (app-wide)
+create policy community_markers_select on community_markers
+  for select to authenticated using (true);
+create policy community_markers_insert on community_markers
+  for insert to authenticated with check (user_id = auth.uid());
+create policy community_markers_delete on community_markers
+  for delete to authenticated using (user_id = auth.uid());
+
+-- profiles (name + avatar)
+create policy profiles_select on profiles
+  for select to authenticated using (true);
+create policy profiles_insert on profiles
+  for insert to authenticated with check (user_id = auth.uid());
+create policy profiles_update on profiles
+  for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- route_overlays (shared GPX)
+create policy route_overlays_select on route_overlays
+  for select using (public.is_party_member(party_id));
+create policy route_overlays_insert on route_overlays
+  for insert with check (user_id = auth.uid() and public.is_party_member(party_id));
+create policy route_overlays_delete on route_overlays
+  for delete using (user_id = auth.uid() or public.is_party_owner(party_id));
+
+-- Private marker notes: author only (never leak via party select).
+create policy map_marker_private_notes_select on map_marker_private_notes
+  for select using (user_id = auth.uid());
+create policy map_marker_private_notes_insert on map_marker_private_notes
+  for insert with check (user_id = auth.uid());
+create policy map_marker_private_notes_update on map_marker_private_notes
+  for update using (user_id = auth.uid()) with check (user_id = auth.uid());
+create policy map_marker_private_notes_delete on map_marker_private_notes
+  for delete using (user_id = auth.uid());
+
 -- push_tokens: strictly your own.
 create policy push_tokens_all on push_tokens
   for all using (user_id = auth.uid()) with check (user_id = auth.uid());
@@ -647,8 +1064,11 @@ grant usage on schema public to anon, authenticated;
 
 grant select, insert, update, delete on
   parties, memberships, current_positions, location_pings, sos_events,
-  sos_acknowledgements, messages, watch_links, map_markers, push_tokens
+  sos_acknowledgements, messages, message_reads, watch_links, map_markers, route_overlays,
+  map_marker_private_notes, push_tokens, community_markers, profiles
 to authenticated;
+
+grant select on party_invites to authenticated;
 
 grant usage, select on all sequences in schema public to authenticated;
 
@@ -657,19 +1077,26 @@ grant execute on function
   public.join_party(text, text),
   public.leave_party(uuid),
   public.delete_my_data(),
+  public.set_party_brief(uuid, text, timestamptz, timestamptz, text, text),
   public.is_party_member(uuid),
   public.is_party_owner(uuid),
   public.is_member_sharing(uuid, uuid),
-  public.sos_event_party(uuid)
+  public.sos_event_party(uuid),
+  public.message_party(bigint),
+  public.invite_to_party(uuid, uuid),
+  public.respond_party_invite(uuid, boolean)
 to authenticated;
 
--- Retention and code generation are server-side only.
+-- Retention and code generation are server-side only. `public` has to be named:
+-- Postgres grants EXECUTE on every new function to PUBLIC, and revoking from
+-- anon / authenticated alone leaves both roles able to call these through
+-- /rest/v1/rpc — purge_expired_parties('-100 years') would delete every party.
 revoke execute on function
   public.generate_invite_code(int),
   public.purge_old_location_pings(int),
   public.purge_expired_parties(interval),
   public.purge_old_join_attempts()
-from anon, authenticated;
+from public, anon, authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Realtime
@@ -687,7 +1114,7 @@ begin
     create publication supabase_realtime;
   end if;
 
-  foreach t in array array['current_positions', 'messages', 'map_markers', 'sos_events']
+  foreach t in array array['current_positions', 'memberships', 'messages', 'message_reads', 'party_invites', 'map_markers', 'route_overlays', 'sos_events', 'sos_acknowledgements', 'parties']
   loop
     if not exists (
       select 1 from pg_publication_tables

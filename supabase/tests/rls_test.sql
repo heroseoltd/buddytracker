@@ -445,5 +445,80 @@ begin
   assert v_distinct >= 25, format('invite code alphabet looks skewed: %s symbols', v_distinct);
 end $$;
 
+\echo ' 24. clients cannot execute the server-only functions'
+-- has_function_privilege counts the default grant to PUBLIC, which is the one
+-- that was missed: revoking from anon / authenticated alone is not enough.
+do $$
+declare
+  v_role text;
+  v_fn text;
+begin
+  foreach v_role in array array['anon', 'authenticated'] loop
+    foreach v_fn in array array[
+      'public.purge_expired_parties(interval)',
+      'public.purge_old_location_pings(int)',
+      'public.purge_old_join_attempts()',
+      'public.generate_invite_code(int)'
+    ] loop
+      assert not has_function_privilege(v_role, v_fn, 'execute'),
+        format('%s must not be able to execute %s', v_role, v_fn);
+    end loop;
+  end loop;
+end $$;
+
+\echo ' 25. a member cannot promote themselves to owner'
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"11111111-1111-1111-1111-111111111111"}', false);
+select set_config('test.guard_party', party_id::text, false),
+       set_config('test.guard_code', invite_code, false)
+from public.create_party('Guard test', 'Alice');
+
+select set_config('request.jwt.claims', '{"sub":"33333333-3333-3333-3333-333333333333"}', false);
+do $$
+declare
+  v_party uuid := current_setting('test.guard_party')::uuid;
+  v_result jsonb;
+  v_blocked boolean := false;
+begin
+  v_result := public.join_party(current_setting('test.guard_code'), 'Mallory');
+  assert v_result->>'status' = 'joined', format('join failed: %s', v_result);
+
+  begin
+    update memberships set role = 'owner'
+    where party_id = v_party and user_id = '33333333-3333-3333-3333-333333333333';
+  exception when insufficient_privilege then
+    v_blocked := true;
+  end;
+
+  assert v_blocked, 'setting your own role should be rejected';
+  assert not public.is_party_owner(v_party), 'mallory must not have become owner';
+end $$;
+
+\echo ' 26. a removed member cannot un-remove themselves'
+select set_config('request.jwt.claims', '{"sub":"11111111-1111-1111-1111-111111111111"}', false);
+update memberships set left_at = now()
+where party_id = current_setting('test.guard_party')::uuid
+  and user_id = '33333333-3333-3333-3333-333333333333';
+
+select set_config('request.jwt.claims', '{"sub":"33333333-3333-3333-3333-333333333333"}', false);
+do $$
+declare
+  v_party uuid := current_setting('test.guard_party')::uuid;
+begin
+  assert not public.is_party_member(v_party), 'owner removal should take effect';
+
+  -- Either the row is invisible to a non-member (no rows updated) or the guard
+  -- trigger rejects it. Both are fine; what matters is the outcome.
+  begin
+    update memberships set left_at = null
+    where party_id = v_party and user_id = '33333333-3333-3333-3333-333333333333';
+  exception when insufficient_privilege then
+    null;
+  end;
+
+  assert not public.is_party_member(v_party), 'mallory must still be out of the party';
+end $$;
+reset role;
+
 \echo ''
 \echo 'All checks passed.'
