@@ -49,6 +49,7 @@ import {
   subscribePreferences,
 } from '@/lib/preferences';
 import { hasSupabaseConfig } from '@/lib/supabase';
+import { isOnTrip } from '@/lib/store';
 import {
   addGpxTrack,
   clearGpxTracks,
@@ -75,6 +76,15 @@ import { putRouteOnMap } from '@/lib/startTrip';
 import { formatPlanWhen, isPlanPast } from '@/lib/tripPlanModel';
 import { getTripPlans, loadTripPlans, subscribeTripPlans } from '@/lib/tripPlans';
 
+type SectionId = 'trip' | 'plans' | 'people';
+
+/** The tab was one scroll over four screens long; these are its three jobs. */
+const SECTIONS: { id: SectionId; label: string }[] = [
+  { id: 'trip', label: 'This trip' },
+  { id: 'plans', label: 'Plans and routes' },
+  { id: 'people', label: 'People and history' },
+];
+
 export default function TripScreen() {
   const router = useRouter();
   const { party, self, isSharing, setSharing, memberships, onTrip } = useParty();
@@ -87,6 +97,8 @@ export default function TripScreen() {
   const [gpxCount, setGpxCount] = useState(() => getState().gpxTracks.length);
   const [savedTrips, setSavedTrips] = useState<SavedTrip[]>([]);
   const [renameTrip, setRenameTrip] = useState<SavedTrip | null>(null);
+  // Open on what you are most likely here for: the trip you are on, or planning one.
+  const [section, setSection] = useState<SectionId>(() => (isOnTrip() ? 'trip' : 'plans'));
   const [contacts, setContacts] = useState<SavedContact[]>([]);
   const [briefNotes, setBriefNotes] = useState(party.briefNotes ?? '');
   const [briefMeetHm, setBriefMeetHm] = useState(formatHm(party.meetAt));
@@ -527,47 +539,29 @@ export default function TripScreen() {
         onConfirm={onConfirmRenameTrip}
       />
       <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Planned trips</Text>
-          {upcomingPlans.length === 0 ? (
-            <Text style={styles.rowSub}>
-              Set the day, the meeting place and the route ahead of time, then start it with one
-              tap when you get there.
-            </Text>
-          ) : (
-            upcomingPlans.map((plan) => {
-              const route = plannedTrips.find((r) => r.id === plan.routeId);
-              return (
-                <Pressable
-                  key={plan.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Open plan ${plan.name}`}
-                  onPress={() => router.push({ pathname: '/trip-plan', params: { id: plan.id } })}
-                  style={({ pressed }) => [styles.planRow, pressed && styles.pressed]}
-                >
-                  <View style={styles.savedTripBody}>
-                    <Text style={styles.rowTitle} numberOfLines={1}>
-                      {plan.name || 'Walk'}
-                    </Text>
-                    <Text style={styles.rowSub} numberOfLines={1}>
-                      {[formatPlanWhen(plan.startAt, Date.now()), route ? routeSummaryLine(route) : 'No route']
-                        .join(' · ')}
-                    </Text>
-                  </View>
-                  <Text style={styles.linkAction}>Open</Text>
-                </Pressable>
-              );
-            })
-          )}
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => router.push('/trip-plan')}
-            style={({ pressed }) => [styles.button, pressed && styles.pressed]}
-          >
-            <Text style={styles.buttonText}>Plan a trip</Text>
-          </Pressable>
+        <View style={styles.segments} accessibilityRole="tablist">
+          {SECTIONS.map((s) => (
+            <Pressable
+              key={s.id}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: section === s.id }}
+              accessibilityLabel={s.label}
+              onPress={() => setSection(s.id)}
+              style={({ pressed }) => [
+                styles.segment,
+                section === s.id && styles.segmentOn,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={[styles.segmentText, section === s.id && styles.segmentTextOn]}>
+                {s.label}
+              </Text>
+            </Pressable>
+          ))}
         </View>
 
+        {section === 'trip' ? (
+        <>
         {!onTrip ? (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Not on a trip</Text>
@@ -702,40 +696,6 @@ export default function TripScreen() {
         )}
 
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Hiking buddies</Text>
-          <Text style={styles.rowSub}>
-            People from live trips, with distance and ascent from walks you finished together.
-            Demo characters are not saved.
-          </Text>
-          {contacts.length === 0 ? (
-            <Text style={styles.rowSub}>Nobody saved yet — they appear after a live trip.</Text>
-          ) : (
-            contacts.slice(0, 4).map((c) => (
-              <Pressable
-                key={c.id}
-                accessibilityRole="button"
-                onPress={() => router.push('/contacts')}
-                style={styles.contactRow}
-              >
-                <View style={styles.switchBody}>
-                  <Text style={styles.rowTitle}>{c.displayName}</Text>
-                  <Text style={styles.rowSub}>{contactStatsLine(c)}</Text>
-                </View>
-              </Pressable>
-            ))
-          )}
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => router.push('/contacts')}
-            style={({ pressed }) => [styles.button, pressed && styles.pressed]}
-          >
-            <Text style={styles.buttonText}>
-              {contacts.length > 0 ? 'Open contacts' : 'Add contacts'}
-            </Text>
-          </Pressable>
-        </View>
-
-        <View style={styles.card}>
           <Text style={styles.cardTitle}>{onTrip ? 'This trip' : 'Today’s track'}</Text>
           <Text style={styles.rowSub}>
             {onTrip
@@ -845,177 +805,6 @@ export default function TripScreen() {
           </View>
         </View>
 
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Routes</Text>
-          <Text style={styles.rowSub}>
-            Routes saved on this phone.{' '}
-            {onTrip
-              ? 'Using one puts it on everyone’s map.'
-              : 'Walk one on your own, or add it to a planned trip.'}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => router.push('/plan')}
-            style={({ pressed }) => [styles.button, pressed && styles.pressed]}
-          >
-            <Text style={styles.buttonText}>Plan a route</Text>
-          </Pressable>
-          {plannedTrips.length === 0 ? (
-            <Text style={styles.rowSub}>
-              No routes yet. Plan one, or import a GPX file below.
-            </Text>
-          ) : (
-            plannedTrips.map((trip) => (
-              <View key={trip.id} style={styles.savedTripBlock}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Rename ${trip.name}`}
-                  onPress={() => setRenameTrip(trip)}
-                  style={styles.savedTripBody}
-                >
-                  <Text style={styles.rowTitle} numberOfLines={2}>
-                    {trip.name}
-                  </Text>
-                  <Text style={styles.rowSub}>
-                    {formatTripDistance(trip.distanceM)}
-                    {trip.elevationGainM != null && trip.elevationGainM > 0
-                      ? ` · ↑ ${Math.round(trip.elevationGainM)} m`
-                      : ''}
-                    {trip.elevationLossM != null && trip.elevationLossM > 0
-                      ? ` · ↓ ${Math.round(trip.elevationLossM)} m`
-                      : ''}
-                    {` · ${trip.coordinates.length} pts`}
-                  </Text>
-                </Pressable>
-                <View style={styles.savedTripActions}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Walk ${trip.name}`}
-                    onPress={() => onWalkSavedTrip(trip)}
-                    style={({ pressed }) => [styles.routeWalk, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.routeWalkText}>
-                      {onTrip ? 'Use on this trip' : 'Walk it'}
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`More options for ${trip.name}`}
-                    onPress={() => onRouteMore(trip)}
-                    style={({ pressed }) => [styles.routeMore, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.linkAction}>More</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ))
-          )}
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>History</Text>
-          <Text style={styles.rowSub}>
-            Walks you have ended — time, distance and ascent stay on this phone. Ending a live trip
-            adds one here automatically.
-          </Text>
-          {completedTrips.length === 0 ? (
-            <Text style={styles.rowSub}>No completed walks yet. End a trip to archive it.</Text>
-          ) : (
-            completedTrips.map((trip) => (
-              <View key={trip.id} style={styles.savedTripBlock}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Stats for ${trip.name}`}
-                  onPress={() => showCompletedTripStats(trip)}
-                  style={styles.savedTripBody}
-                >
-                  <Text style={styles.rowTitle} numberOfLines={2}>
-                    {trip.name}
-                  </Text>
-                  <Text style={styles.rowSub}>{completedTripSubtitle(trip)}</Text>
-                </Pressable>
-                <View style={styles.statsGrid}>
-                  <Stat
-                    label="Time"
-                    value={trip.durationMs != null ? formatDuration(trip.durationMs) : '—'}
-                  />
-                  <Stat label="Distance" value={formatTripDistance(trip.distanceM)} />
-                  <Stat label="Ascent" value={formatElevation(trip.elevationGainM ?? null)} />
-                </View>
-                <View style={styles.savedTripActions}>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => showCompletedTripStats(trip)}
-                    style={({ pressed }) => [styles.savedTripAction, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.linkAction}>Stats</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => setRenameTrip(trip)}
-                    style={({ pressed }) => [styles.savedTripAction, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.linkAction}>Rename</Text>
-                  </Pressable>
-                  {trip.coordinates.length >= 2 ? (
-                    <>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => onExportSavedTrip(trip)}
-                        style={({ pressed }) => [styles.savedTripAction, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.linkAction}>Export</Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => onAddSavedTripToParty(trip)}
-                        style={({ pressed }) => [styles.savedTripAction, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.linkAction}>Add</Text>
-                      </Pressable>
-                    </>
-                  ) : null}
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => onRemoveSavedTrip(trip)}
-                    hitSlop={8}
-                  >
-                    <Text style={styles.destructive}>Remove</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ))
-          )}
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Import a route (GPX file)</Text>
-          <Text style={styles.rowSub}>
-            Import a planned route or past track. Save to Planned routes, share with the party, or
-            both — nothing is shared until you pick.
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => void onImportGpx()}
-            style={({ pressed }) => [styles.button, pressed && styles.pressed]}
-          >
-            <Text style={styles.buttonText}>Import GPX</Text>
-          </Pressable>
-          {gpxCount > 0 ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                clearGpxTracks();
-                setGpxCount(getState().gpxTracks.length);
-              }}
-            >
-              <Text style={styles.destructive}>
-                Clear my overlay{gpxCount === 1 ? '' : 's'} ({gpxCount})
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-
         {onTrip ? (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Friends &amp; family</Text>
@@ -1104,6 +893,262 @@ export default function TripScreen() {
           </Pressable>
         </View>
         ) : null}
+        </>
+        ) : null}
+
+        {section === 'plans' ? (
+        <>
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Planned trips</Text>
+          {upcomingPlans.length === 0 ? (
+            <Text style={styles.rowSub}>
+              Set the day, the meeting place and the route ahead of time, then start it with one
+              tap when you get there.
+            </Text>
+          ) : (
+            upcomingPlans.map((plan) => {
+              const route = plannedTrips.find((r) => r.id === plan.routeId);
+              return (
+                <Pressable
+                  key={plan.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open plan ${plan.name}`}
+                  onPress={() => router.push({ pathname: '/trip-plan', params: { id: plan.id } })}
+                  style={({ pressed }) => [styles.planRow, pressed && styles.pressed]}
+                >
+                  <View style={styles.savedTripBody}>
+                    <Text style={styles.rowTitle} numberOfLines={1}>
+                      {plan.name || 'Walk'}
+                    </Text>
+                    <Text style={styles.rowSub} numberOfLines={1}>
+                      {[formatPlanWhen(plan.startAt, Date.now()), route ? routeSummaryLine(route) : 'No route']
+                        .join(' · ')}
+                    </Text>
+                  </View>
+                  <Text style={styles.linkAction}>Open</Text>
+                </Pressable>
+              );
+            })
+          )}
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push('/trip-plan')}
+            style={({ pressed }) => [styles.button, pressed && styles.pressed]}
+          >
+            <Text style={styles.buttonText}>Plan a trip</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Routes</Text>
+          <Text style={styles.rowSub}>
+            Routes saved on this phone.{' '}
+            {onTrip
+              ? 'Using one puts it on everyone’s map.'
+              : 'Walk one on your own, or add it to a planned trip.'}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push('/plan')}
+            style={({ pressed }) => [styles.button, pressed && styles.pressed]}
+          >
+            <Text style={styles.buttonText}>Plan a route</Text>
+          </Pressable>
+          {plannedTrips.length === 0 ? (
+            <Text style={styles.rowSub}>
+              No routes yet. Plan one, or import a GPX file below.
+            </Text>
+          ) : (
+            plannedTrips.map((trip) => (
+              <View key={trip.id} style={styles.savedTripBlock}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Rename ${trip.name}`}
+                  onPress={() => setRenameTrip(trip)}
+                  style={styles.savedTripBody}
+                >
+                  <Text style={styles.rowTitle} numberOfLines={2}>
+                    {trip.name}
+                  </Text>
+                  <Text style={styles.rowSub}>
+                    {formatTripDistance(trip.distanceM)}
+                    {trip.elevationGainM != null && trip.elevationGainM > 0
+                      ? ` · ↑ ${Math.round(trip.elevationGainM)} m`
+                      : ''}
+                    {trip.elevationLossM != null && trip.elevationLossM > 0
+                      ? ` · ↓ ${Math.round(trip.elevationLossM)} m`
+                      : ''}
+                    {` · ${trip.coordinates.length} pts`}
+                  </Text>
+                </Pressable>
+                <View style={styles.savedTripActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Walk ${trip.name}`}
+                    onPress={() => onWalkSavedTrip(trip)}
+                    style={({ pressed }) => [styles.routeWalk, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.routeWalkText}>
+                      {onTrip ? 'Use on this trip' : 'Walk it'}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`More options for ${trip.name}`}
+                    onPress={() => onRouteMore(trip)}
+                    style={({ pressed }) => [styles.routeMore, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.linkAction}>More</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ))
+          )}
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Import a route (GPX file)</Text>
+          <Text style={styles.rowSub}>
+            Import a planned route or past track. Save to Planned routes, share with the party, or
+            both — nothing is shared until you pick.
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void onImportGpx()}
+            style={({ pressed }) => [styles.button, pressed && styles.pressed]}
+          >
+            <Text style={styles.buttonText}>Import GPX</Text>
+          </Pressable>
+          {gpxCount > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                clearGpxTracks();
+                setGpxCount(getState().gpxTracks.length);
+              }}
+            >
+              <Text style={styles.destructive}>
+                Clear my overlay{gpxCount === 1 ? '' : 's'} ({gpxCount})
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+        </>
+        ) : null}
+
+        {section === 'people' ? (
+        <>
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Hiking buddies</Text>
+          <Text style={styles.rowSub}>
+            People from live trips, with distance and ascent from walks you finished together.
+            Demo characters are not saved.
+          </Text>
+          {contacts.length === 0 ? (
+            <Text style={styles.rowSub}>Nobody saved yet — they appear after a live trip.</Text>
+          ) : (
+            contacts.slice(0, 4).map((c) => (
+              <Pressable
+                key={c.id}
+                accessibilityRole="button"
+                onPress={() => router.push('/contacts')}
+                style={styles.contactRow}
+              >
+                <View style={styles.switchBody}>
+                  <Text style={styles.rowTitle}>{c.displayName}</Text>
+                  <Text style={styles.rowSub}>{contactStatsLine(c)}</Text>
+                </View>
+              </Pressable>
+            ))
+          )}
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push('/contacts')}
+            style={({ pressed }) => [styles.button, pressed && styles.pressed]}
+          >
+            <Text style={styles.buttonText}>
+              {contacts.length > 0 ? 'Open contacts' : 'Add contacts'}
+            </Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>History</Text>
+          <Text style={styles.rowSub}>
+            Walks you have ended — time, distance and ascent stay on this phone. Ending a live trip
+            adds one here automatically.
+          </Text>
+          {completedTrips.length === 0 ? (
+            <Text style={styles.rowSub}>No completed walks yet. End a trip to archive it.</Text>
+          ) : (
+            completedTrips.map((trip) => (
+              <View key={trip.id} style={styles.savedTripBlock}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Stats for ${trip.name}`}
+                  onPress={() => showCompletedTripStats(trip)}
+                  style={styles.savedTripBody}
+                >
+                  <Text style={styles.rowTitle} numberOfLines={2}>
+                    {trip.name}
+                  </Text>
+                  <Text style={styles.rowSub}>{completedTripSubtitle(trip)}</Text>
+                </Pressable>
+                <View style={styles.statsGrid}>
+                  <Stat
+                    label="Time"
+                    value={trip.durationMs != null ? formatDuration(trip.durationMs) : '—'}
+                  />
+                  <Stat label="Distance" value={formatTripDistance(trip.distanceM)} />
+                  <Stat label="Ascent" value={formatElevation(trip.elevationGainM ?? null)} />
+                </View>
+                <View style={styles.savedTripActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => showCompletedTripStats(trip)}
+                    style={({ pressed }) => [styles.savedTripAction, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.linkAction}>Stats</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setRenameTrip(trip)}
+                    style={({ pressed }) => [styles.savedTripAction, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.linkAction}>Rename</Text>
+                  </Pressable>
+                  {trip.coordinates.length >= 2 ? (
+                    <>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => onExportSavedTrip(trip)}
+                        style={({ pressed }) => [styles.savedTripAction, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.linkAction}>Export</Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => onAddSavedTripToParty(trip)}
+                        style={({ pressed }) => [styles.savedTripAction, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.linkAction}>Add</Text>
+                      </Pressable>
+                    </>
+                  ) : null}
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => onRemoveSavedTrip(trip)}
+                    hitSlop={8}
+                  >
+                    <Text style={styles.destructive}>Remove</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ))
+          )}
+        </View>
+        </>
+        ) : null}
       </ScrollView>
     </>
   );
@@ -1165,6 +1210,26 @@ function Row({ label, value, tone }: { label: string; value: string; tone: 'ok' 
 
 const styles = StyleSheet.create({
   content: { padding: space.lg, gap: space.lg, paddingBottom: space.xxl },
+  segments: {
+    flexDirection: 'row',
+    padding: 4,
+    gap: 4,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  segment: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: space.xs,
+    borderRadius: radius.sm,
+  },
+  segmentOn: { backgroundColor: colors.accentSoft },
+  segmentText: { color: colors.textSoft, ...type.label, textAlign: 'center' },
+  segmentTextOn: { color: colors.text, fontWeight: '700' },
   card: { backgroundColor: colors.surface, borderRadius: radius.md, padding: space.lg, gap: space.md },
   cardTitle: { color: colors.text, ...type.heading },
   statsGrid: {

@@ -159,7 +159,7 @@ function showPlanHelp() {
     [
       '1. Search for where you want to walk, or move the map there.',
       '2. Tap the map to set your start, then tap each place you want to go. The route follows paths between your taps.',
-      '3. Tap a numbered stop to move or delete it.',
+      '3. Drag a numbered stop to move it. Tap a stop to select it, then delete it or tap the map where it should go.',
       '4. Save it. You can then walk it now or add it to a planned trip.',
       '',
       'Where no mapped path is found the line is drawn straight, and the planner tells you. Times are estimates for a steady pace with no stops.',
@@ -195,6 +195,8 @@ export default function PlanRouteScreen() {
   }, [navigation, editingId]);
 
   const [self, setSelf] = useState<Position | null>(() => plannerSelfOrNull());
+  /** The map opened over the whole country because no position was known yet. */
+  const openedWithoutPosition = useRef(plannerSelfOrNull() == null);
   const [locating, setLocating] = useState(() => plannerSelfOrNull() == null);
   const [plan, setPlan] = useState<RoutePlan>(EMPTY_PLAN);
   const planRef = useRef(plan);
@@ -253,10 +255,18 @@ export default function PlanRouteScreen() {
     void (async () => {
       await loadLastKnownFix();
       if (cancelled) return;
+      const goThere = (lat: number, lng: number) => {
+        // Only when the map is still showing the whole country and the user
+        // has not started drawing or opened a saved route.
+        if (!openedWithoutPosition.current || editingId || planRef.current.stops.length > 0) return;
+        openedWithoutPosition.current = false;
+        setFlyTo({ lat, lng, zoom: 13.5, nonce: Date.now() });
+      };
       const fromCache = plannerSelfOrNull();
       if (fromCache) {
         setSelf(fromCache);
         setLocating(false);
+        goThere(fromCache.lat, fromCache.lng);
       }
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
@@ -278,11 +288,7 @@ export default function PlanRouteScreen() {
         };
         await saveLastKnownFix(fix);
         setSelf(positionFromFix(fix));
-        // First fix on a map that opened over the whole country: go there,
-        // unless the user has already started drawing somewhere else.
-        if (!fromCache && !editingId && planRef.current.stops.length === 0) {
-          setFlyTo({ lat: fix.lat, lng: fix.lng, zoom: 13.5, nonce: Date.now() });
-        }
+        goThere(fix.lat, fix.lng);
       } catch {
         // No fix is fine: search and the map still work.
       } finally {
@@ -393,6 +399,7 @@ export default function PlanRouteScreen() {
   const onPressMap = (lat: number, lng: number) => {
     setSearchOpen(false);
     Keyboard.dismiss();
+    if (Date.now() - stopTouchedAt.current < 400) return;
     const tap: LngLat = [lng, lat];
     const moving = selectedRef.current;
     if (moving != null) {
@@ -407,8 +414,27 @@ export default function PlanRouteScreen() {
     addStopAt(tap);
   };
 
+  /**
+   * When a stop was last tapped or dropped. On some phones the map also reports
+   * a tap at that spot, which would add a stop on top of the one just touched.
+   */
+  const stopTouchedAt = useRef(0);
+
   const onPressStop = (index: number) => {
+    stopTouchedAt.current = Date.now();
     setSelected((cur) => (cur === index ? null : index));
+  };
+
+  /** A stop was dragged: land it on the nearest path and redraw its two legs. */
+  const onMoveStop = (index: number, lat: number, lng: number) => {
+    stopTouchedAt.current = Date.now();
+    setSelected(null);
+    const drop: LngLat = [lng, lat];
+    enqueue(async (current) => {
+      const pt = followPathsRef.current ? await snapTapToFootpath(drop) : drop;
+      return moveStop(current, index, pt, routerRef.current);
+    });
+    setElevations(null);
   };
 
   const deleteSelected = () => {
@@ -626,7 +652,7 @@ export default function PlanRouteScreen() {
   };
 
   const hint = (() => {
-    if (selected != null) return `Stop ${selected + 1} selected. Tap the map where it should go, or delete it.`;
+    if (selected != null) return `Stop ${selected + 1} selected. Drag it, tap the map where it should go, or delete it.`;
     if (plan.stops.length === 0) {
       return locating && !self
         ? 'Finding your location… or search for where you want to walk.'
@@ -637,7 +663,7 @@ export default function PlanRouteScreen() {
         ? 'Now tap where you want to go. The route follows paths.'
         : 'Now tap where you want to go.';
     }
-    return 'Tap to keep adding. Tap a numbered stop to move or delete it.';
+    return 'Tap to keep adding. Drag a numbered stop to move it, or tap it to delete.';
   })();
 
   const mapSelf = self ?? PLACEHOLDER_SELF;
@@ -671,6 +697,7 @@ export default function PlanRouteScreen() {
         flyTo={flyTo}
         onPressMap={onPressMap}
         onPressDraftWaypoint={onPressStop}
+        onMoveDraftStop={onMoveStop}
         snapDraftTaps={followPaths}
         style={StyleSheet.absoluteFill}
         size={tiled ? undefined : 360}

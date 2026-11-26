@@ -36,6 +36,11 @@ export type PartyMapProps = {
    * selectedDraftIndex / onPressDraftWaypoint refer to stops.
    */
   draftStops?: [number, number][];
+  /**
+   * A stop pin was dragged to a new place. Only stops (draftStops) can be
+   * dragged. Ignored by the SVG stand-in.
+   */
+  onMoveDraftStop?: (index: number, lat: number, lng: number) => void;
   /** Highlighted draft waypoint (or stop) index while editing. */
   selectedDraftIndex?: number | null;
   /** Tap a draft waypoint marker. */

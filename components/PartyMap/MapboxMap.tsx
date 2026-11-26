@@ -497,6 +497,7 @@ export function MapboxMap({
   activeGpxTrackId = null,
   draftRoute = [],
   draftStops,
+  onMoveDraftStop,
   selectedDraftIndex = null,
   onPressDraftWaypoint,
   onPressMap,
@@ -541,6 +542,8 @@ export function MapboxMap({
   snapDraftTapsRef.current = snapDraftTaps;
   const onPressDraftRef = useRef(onPressDraftWaypoint);
   onPressDraftRef.current = onPressDraftWaypoint;
+  const onMoveDraftStopRef = useRef(onMoveDraftStop);
+  onMoveDraftStopRef.current = onMoveDraftStop;
   const onUserPanRef = useRef(onUserPan);
   onUserPanRef.current = onUserPan;
   const terrainRef = useRef(terrain3d);
@@ -1072,13 +1075,26 @@ export function MapboxMap({
       }
       el.style.padding = '0';
       el.style.cursor = 'pointer';
+      // Letting go after a drag also fires a click on the pin: not a tap.
+      let draggedAt = 0;
       el.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (Date.now() - draggedAt < 400) return;
         onPressDraftRef.current?.(i);
       });
-      markersRef.current.push(
-        new mapboxgl.Marker({ element: el, anchor: 'center' }).setLngLat([lng, lat]).addTo(map)
-      );
+      const canDrag = !!draftStops && !!onMoveDraftStopRef.current;
+      const marker = new mapboxgl.Marker({ element: el, anchor: 'center', draggable: canDrag })
+        .setLngLat([lng, lat])
+        .addTo(map);
+      if (canDrag) {
+        el.style.cursor = 'grab';
+        marker.on('dragend', () => {
+          draggedAt = Date.now();
+          const at = marker.getLngLat();
+          onMoveDraftStopRef.current?.(i, at.lat, at.lng);
+        });
+      }
+      markersRef.current.push(marker);
     });
 
     if (!hideSelf) markersRef.current.push(

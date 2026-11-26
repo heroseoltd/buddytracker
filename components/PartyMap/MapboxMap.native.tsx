@@ -10,6 +10,7 @@ import Mapbox, {
   LineLayer,
   MapView,
   MarkerView,
+  PointAnnotation,
   RasterDemSource,
   ShapeSource,
   SkyLayer,
@@ -217,6 +218,7 @@ export function MapboxMap({
   activeGpxTrackId = null,
   draftRoute = [],
   draftStops,
+  onMoveDraftStop,
   selectedDraftIndex = null,
   onPressDraftWaypoint,
   onPressMap,
@@ -1008,17 +1010,26 @@ export function MapboxMap({
           if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
           const selected = selectedDraftIndex === i;
           return (
-            <MarkerView
-              key={`draft-stop-${i}`}
+            // A PointAnnotation (not a MarkerView) because only annotations can
+            // be dragged. It is drawn from a snapshot of its child, so the key
+            // changes with anything that changes how the pin looks.
+            <PointAnnotation
+              key={`draft-stop-${i}-${selected ? 'on' : 'off'}-${draftStops?.length ?? 0}`}
               id={`draft-stop-${i}`}
               coordinate={[lng, lat]}
-              allowOverlap
+              anchor={{ x: 0.5, y: 0.5 }}
+              draggable={!!onMoveDraftStop}
+              onSelected={() => onPressDraftWaypoint?.(i)}
+              onDeselected={() => onPressDraftWaypoint?.(i)}
+              onDragEnd={(feature) => {
+                const at = feature?.geometry?.coordinates;
+                if (!at || !Number.isFinite(at[0]) || !Number.isFinite(at[1])) return;
+                onMoveDraftStop?.(i, at[1], at[0]);
+              }}
             >
-              <Pressable
-                accessibilityRole="button"
+              <View
+                collapsable={false}
                 accessibilityLabel={selected ? `Selected stop ${i + 1}` : `Stop ${i + 1}`}
-                hitSlop={10}
-                onPress={() => onPressDraftWaypoint?.(i)}
                 style={[
                   styles.draftStop,
                   i === 0 && styles.draftStopStart,
@@ -1026,8 +1037,8 @@ export function MapboxMap({
                 ]}
               >
                 <Text style={styles.draftStopText}>{i + 1}</Text>
-              </Pressable>
-            </MarkerView>
+              </View>
+            </PointAnnotation>
           );
         })}
 

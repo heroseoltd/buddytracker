@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Pressable, ScrollView, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { NameTripModal } from '@/components/NameTripModal';
 import { useDeviceHeading } from '@/components/CompassCard';
-import { ElevationChart } from '@/components/ElevationChart';
 import { GpxNavHud } from '@/components/GpxNavHud';
 import { NavDashboard } from '@/components/NavDashboard';
 import { MapHeaderStatus, PartyMap, mapLegendDetails } from '@/components/PartyMap';
@@ -26,22 +24,13 @@ import { useSOS } from '@/hooks/useSOS';
 import { bearingDeg, distanceM, formatDistance } from '@/lib/bearing';
 import { nearestPointOnTrack } from '@/lib/gpxNav';
 import { ensureNavAlertChannel, notifyWrongTurn } from '@/lib/gpxNavAlerts';
-import { trackFromCoordinates, routeDistanceM, formatRouteElevation, remainingAscentM, routeElevationStats, plannedElevationProfile, recordedElevationProfile, type GpxTrack } from '@/lib/gpx';
-import { lookupElevations } from '@/lib/elevationLookup';
+import { routeDistanceM, formatRouteElevation, remainingAscentM, routeElevationStats, plannedElevationProfile, recordedElevationProfile, type GpxTrack } from '@/lib/gpx';
 import { promptSendRouteToGarmin } from '@/lib/exportGpx';
 import { hasMapboxToken } from '@/lib/mapbox';
-import { matchWalkingRoute, placeSnappedWaypoint } from '@/lib/mapMatch';
-import {
-  closeLoopPlanSketch,
-  doubleBackPlanSketch,
-  isPlanLoopClosed,
-  reversePlanSketch,
-} from '@/lib/planShape';
 import { useMapStyle } from '@/lib/mapStyle';
 import { openInMaps } from '@/lib/navigate';
-import { getExpeditionMode, getPlanSnapToPaths, setPlanSnapToPaths, subscribePreferences } from '@/lib/preferences';
+import { getExpeditionMode, subscribePreferences } from '@/lib/preferences';
 import {
-  addGpxTrack,
   addMarker,
   callRally,
   deleteCommunityMarker,
@@ -63,7 +52,7 @@ import { GroupWatchBanner } from '@/components/GroupWatchBanner';
 import { useGroupWatch } from '@/hooks/useGroupWatch';
 import { osGridRefFor } from '@/lib/osGrid';
 import { routeSummaryLine } from '@/lib/routeSummary';
-import { getSavedTrips, loadSavedTrips, saveTripFromTrack, savedTripToTrack } from '@/lib/savedTrips';
+import { getSavedTrips, loadSavedTrips, savedTripToTrack } from '@/lib/savedTrips';
 import { putRouteOnMap } from '@/lib/startTrip';
 import { hasSupabaseConfig } from '@/lib/supabase';
 
@@ -133,13 +122,7 @@ export default function MapScreen() {
     getExpeditionMode,
     getExpeditionMode
   );
-  const snapToPaths = useSyncExternalStore(
-    subscribePreferences,
-    getPlanSnapToPaths,
-    getPlanSnapToPaths
-  );
   const insets = useSafeAreaInsets();
-  const { height: windowHeight } = useWindowDimensions();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [composeType, setComposeType] = useState<MarkerType | null>(null);
   const [composeAt, setComposeAt] = useState<{ lat: number; lng: number } | null>(null);
@@ -166,26 +149,6 @@ export default function MapScreen() {
   const [followCamera, setFollowCamera] = useState(true);
   const [elevExpanded, setElevExpanded] = useState(false);
   const [navTick, setNavTick] = useState(Date.now());
-  /** Tap waypoints on the map to sketch a followable route. */
-  const [planningRoute, setPlanningRoute] = useState(false);
-  const [planWaypoints, setPlanWaypoints] = useState<[number, number][]>([]);
-  const [planSelectedIndex, setPlanSelectedIndex] = useState<number | null>(null);
-  const [planElevations, setPlanElevations] = useState<(number | null)[] | null>(null);
-  const [planElevLoading, setPlanElevLoading] = useState(false);
-  const [planSnapping, setPlanSnapping] = useState(false);
-  const [planNameModal, setPlanNameModal] = useState<{
-    track: GpxTrack;
-    summary: string;
-    defaultName: string;
-  } | null>(null);
-  const [planChartWidth, setPlanChartWidth] = useState(0);
-  const planWaypointsRef = useRef(planWaypoints);
-  planWaypointsRef.current = planWaypoints;
-  const planSelectedIndexRef = useRef(planSelectedIndex);
-  planSelectedIndexRef.current = planSelectedIndex;
-  const planPlaceLock = useRef(Promise.resolve());
-  /** User taps kept across snap-to-path densify, so nav can still number 1, 2, Finish. */
-  const planStopsRef = useRef<[number, number][] | null>(null);
   /** Pending rally duration (null = now) while waiting for a map tap. */
   const [rallyPendingMinutes, setRallyPendingMinutes] = useState<number | null | undefined>(
     undefined
@@ -513,7 +476,6 @@ export default function MapScreen() {
   const followSelfNow =
     (following || mapStyle.terrain3d) &&
     followCamera &&
-    !planningRoute &&
     !sosFollowUserId &&
     !rallyFocus;
 
@@ -537,7 +499,6 @@ export default function MapScreen() {
     navSegHintRef.current = 0;
     navAlongHintRef.current = 0;
     persistedNavHint = { trackId: track.id, seg: 0, alongM: 0 };
-    setPlanningRoute(false);
     setNavTrackId(track.id);
     setNavStartedAt(Date.now());
     setNavPaused(false);
@@ -598,43 +559,6 @@ export default function MapScreen() {
     }
   };
 
-  const planDistanceM = useMemo(
-    () => (planWaypoints.length >= 2 ? routeDistanceM(planWaypoints) : 0),
-    [planWaypoints]
-  );
-
-  const planElevLabel = useMemo(() => {
-    if (!planElevations || planElevations.length !== planWaypoints.length) return null;
-    return formatRouteElevation(routeElevationStats(planElevations));
-  }, [planElevations, planWaypoints.length]);
-
-  const planElevProfile = useMemo(
-    () => plannedElevationProfile(planWaypoints, planElevations ?? undefined),
-    [planWaypoints, planElevations]
-  );
-
-  // Terrain elevation for the sketch (Open-Meteo). Debounced while tapping.
-  useEffect(() => {
-    if (!planningRoute || planWaypoints.length < 2) {
-      setPlanElevations(null);
-      setPlanElevLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setPlanElevLoading(true);
-    const timer = setTimeout(() => {
-      void lookupElevations(planWaypoints).then((elev) => {
-        if (cancelled) return;
-        setPlanElevations(elev);
-        setPlanElevLoading(false);
-      });
-    }, 450);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [planningRoute, planWaypoints]);
-
   const openFollowRoute = () => {
     if (gpxTracks.length === 0) {
       // Nothing on the map yet: offer the routes saved on this phone.
@@ -683,275 +607,6 @@ export default function MapScreen() {
       ].slice(0, 8)
     );
   };
-  const capturePlanStopsIfSparse = (pts: [number, number][]) => {
-    if (pts.length >= 2 && pts.length <= 16) {
-      planStopsRef.current = pts.map((p) => [p[0], p[1]] as [number, number]);
-    } else if (pts.length < 2) {
-      planStopsRef.current = null;
-    }
-  };
-
-  const beginPlanRoute = () => {
-    setPickerOpen(false);
-    setPlaceType(null);
-    setComposeAt(null);
-    setComposeType(null);
-    setRallyPendingMinutes(undefined);
-    setLocateTarget(null);
-    setSosFollowUserId(null);
-    setPlanningRoute(true);
-    planStopsRef.current = null;
-    setPlanWaypoints([]);
-    setPlanSelectedIndex(null);
-    setPlanElevations(null);
-  };
-
-  const cancelPlanRoute = () => {
-    setPlanningRoute(false);
-    planStopsRef.current = null;
-    setPlanWaypoints([]);
-    setPlanSelectedIndex(null);
-    setPlanElevations(null);
-    setPlanElevLoading(false);
-    setPlanSnapping(false);
-  };
-
-  const undoPlanWaypoint = () => {
-    setPlanWaypoints((pts) => {
-      const next = pts.slice(0, -1);
-      capturePlanStopsIfSparse(next);
-      return next;
-    });
-    setPlanSelectedIndex(null);
-  };
-
-  const deleteSelectedPlanWaypoint = () => {
-    if (planSelectedIndex == null) return;
-    setPlanWaypoints((pts) => {
-      const next = pts.filter((_, i) => i !== planSelectedIndex);
-      capturePlanStopsIfSparse(next);
-      return next;
-    });
-    setPlanSelectedIndex(null);
-  };
-
-  const rematchPlanRoute = async (opts?: { quietIfShort?: boolean }) => {
-    if (planWaypoints.length < 2) {
-      if (!opts?.quietIfShort) {
-        showDialog('Snap to paths', 'Tap at least two points first.');
-      }
-      return;
-    }
-    if (!hasMapboxToken()) {
-      showDialog('Snap to paths', 'Needs a Mapbox token and a network connection.');
-      return;
-    }
-    setPlanSnapping(true);
-    try {
-      const source =
-        planStopsRef.current && planStopsRef.current.length >= 2
-          ? planStopsRef.current
-          : planWaypoints;
-      capturePlanStopsIfSparse(source);
-      const matched = await matchWalkingRoute(source);
-      if (!matched) {
-        showDialog(
-          'Snap to paths',
-          'Couldn’t match nearby paths. Check signal, or keep the straight taps.'
-        );
-        return;
-      }
-      planWaypointsRef.current = matched.coordinates;
-      setPlanWaypoints(matched.coordinates);
-      setPlanSelectedIndex(null);
-      setPlanElevations(null);
-      if (matched.rawPointCount > matched.coordinates.length + 5) {
-        showDialog(
-          'Snapped',
-          `Kept ${matched.coordinates.length} editable waypoints (from ${matched.rawPointCount}). Tap a point to move or delete.`
-        );
-      }
-    } finally {
-      setPlanSnapping(false);
-    }
-  };
-
-  const applyPlanSketch = (next: {
-    coordinates: [number, number][];
-    elevations?: (number | null)[] | null;
-    controlPoints?: [number, number][] | null;
-  }) => {
-    planWaypointsRef.current = next.coordinates;
-    setPlanWaypoints(next.coordinates);
-    setPlanSelectedIndex(null);
-    if (next.elevations && next.elevations.length === next.coordinates.length) {
-      setPlanElevations(next.elevations);
-    } else {
-      setPlanElevations(null);
-    }
-    if (next.controlPoints && next.controlPoints.length >= 2) {
-      planStopsRef.current = next.controlPoints.map(
-        (p) => [p[0], p[1]] as [number, number]
-      );
-    } else {
-      capturePlanStopsIfSparse(next.coordinates);
-    }
-  };
-
-  const currentPlanSketch = () => ({
-    coordinates: planWaypoints,
-    elevations: planElevations,
-    controlPoints: planStopsRef.current,
-  });
-
-  const closePlanLoop = async () => {
-    if (planWaypoints.length < 2) return;
-    if (isPlanLoopClosed(planWaypoints)) {
-      showDialog('Close loop', 'Start and finish are already together.');
-      return;
-    }
-    setPlanSnapping(true);
-    try {
-      applyPlanSketch(await closeLoopPlanSketch(currentPlanSketch()));
-    } finally {
-      setPlanSnapping(false);
-    }
-  };
-
-  const openPlanShapeMenu = () => {
-    if (planWaypoints.length < 2 || planSnapping) return;
-    showDialog(
-      'Shape route',
-      'Reverse start and finish, return the same way, or close back to the start.',
-      [
-        {
-          text: 'Reverse direction',
-          onPress: () => applyPlanSketch(reversePlanSketch(currentPlanSketch())),
-        },
-        {
-          text: 'Double back',
-          onPress: () => applyPlanSketch(doubleBackPlanSketch(currentPlanSketch())),
-        },
-        { text: 'Close loop', onPress: () => void closePlanLoop() },
-        { text: 'Cancel', style: 'cancel' },
-      ]
-    );
-  };
-
-  const togglePlanSnapToPaths = () => {
-    const next = !snapToPaths;
-    void setPlanSnapToPaths(next);
-    if (next && planWaypoints.length >= 2) {
-      void rematchPlanRoute({ quietIfShort: true });
-    }
-  };
-
-  const finishPlan = () => {
-    setPlanningRoute(false);
-    planStopsRef.current = null;
-    setPlanWaypoints([]);
-    setPlanSelectedIndex(null);
-    setPlanElevations(null);
-    setPlanElevLoading(false);
-  };
-
-  const savePlanRoute = () => {
-    if (planWaypoints.length < 2) {
-      showDialog('Plan route', 'Tap at least two points on the map.');
-      return;
-    }
-    void (async () => {
-      const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      const who = membership?.displayName?.trim() || 'Party';
-      let elev =
-        planElevations && planElevations.length === planWaypoints.length
-          ? planElevations
-          : null;
-      if (!elev) elev = await lookupElevations(planWaypoints);
-      const defaultName = `${who} · Planned · ${stamp}`;
-      const track = trackFromCoordinates(
-        planWaypoints,
-        defaultName,
-        elev ?? undefined,
-        { controlPoints: planStopsRef.current ?? undefined }
-      );
-      if (!track) return;
-      const distLabel = formatTripDistance(routeDistanceM(track.coordinates));
-      const elevLabel = formatRouteElevation(routeElevationStats(track.elevations));
-      const summary = elevLabel ? `${distLabel} · ${elevLabel}` : distLabel;
-      setPlanNameModal({ track, summary, defaultName });
-    })();
-  };
-
-  const offerPlanDestination = (track: GpxTrack, summary: string) => {
-    showDialog(
-      `Route · ${summary}`,
-      `"${track.name}"\nShare with this party, keep it in My trips for later, or both.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Save to my trips',
-          onPress: () => {
-            void saveTripFromTrack(track, { name: track.name }).then(() => {
-              finishPlan();
-              showDialog('Saved', `"${track.name}" · ${summary}`);
-            });
-          },
-        },
-        {
-          text: 'Share with party',
-          onPress: () => {
-            addGpxTrack(track);
-            finishPlan();
-            showDialog('Shared with party', `"${track.name}" · ${summary}`, [
-              { text: 'Later' },
-              {
-                text: 'Also save to my trips',
-                onPress: () => {
-                  void saveTripFromTrack(track, { name: track.name });
-                },
-              },
-              {
-                text: 'Follow now',
-                onPress: () => {
-                  const latest =
-                    getState().gpxTracks.find((t) => t.name === track.name) ?? track;
-                  startFollowTrack(latest);
-                },
-              },
-            ]);
-          },
-        },
-        {
-          text: 'Share & save',
-          onPress: () => {
-            addGpxTrack(track);
-            void saveTripFromTrack(track, { name: track.name });
-            finishPlan();
-            showDialog('Shared & saved', `"${track.name}" · ${summary}`, [
-              { text: 'Later' },
-              {
-                text: 'Follow now',
-                onPress: () => {
-                  const latest =
-                    getState().gpxTracks.find((t) => t.name === track.name) ?? track;
-                  startFollowTrack(latest);
-                },
-              },
-            ]);
-          },
-        },
-      ]
-    );
-  };
-
-  const confirmPlanName = (name: string) => {
-    if (!planNameModal) return;
-    const track = { ...planNameModal.track, name };
-    const summary = planNameModal.summary;
-    setPlanNameModal(null);
-    offerPlanDestination(track, summary);
-  };
   const openBuddy = (userId: string) => router.push(`/buddy/${userId}`);
   const focusedName =
     buddies.find((b) => b.membership.userId === focusUserId)?.membership.displayName ?? null;
@@ -983,49 +638,6 @@ export default function MapScreen() {
       return;
     }
 
-    if (planningRoute) {
-      if (planSnapping) return;
-      const tap: [number, number] = [lng, lat];
-      if (!snapToPaths) {
-        if (planSelectedIndex != null) {
-          setPlanWaypoints((pts) => {
-            const next = pts.map((p, i) => (i === planSelectedIndex ? tap : p));
-            capturePlanStopsIfSparse(next);
-            return next;
-          });
-          return;
-        }
-        setPlanWaypoints((pts) => {
-          const next = [...pts, tap];
-          capturePlanStopsIfSparse(next);
-          return next;
-        });
-        return;
-      }
-      planPlaceLock.current = planPlaceLock.current
-        .then(async () => {
-          const from = planWaypointsRef.current;
-          const replaceIndex = planSelectedIndexRef.current;
-          const replacing =
-            replaceIndex != null && replaceIndex >= 0 && replaceIndex < from.length;
-          const optimistic = replacing
-            ? from.map((p, i) => (i === replaceIndex ? tap : p))
-            : [...from, tap];
-          planWaypointsRef.current = optimistic;
-          setPlanWaypoints(optimistic);
-          const next = await placeSnappedWaypoint(
-            from,
-            tap,
-            replacing ? replaceIndex : undefined
-          );
-          planWaypointsRef.current = next;
-          setPlanWaypoints(next);
-          capturePlanStopsIfSparse(next);
-        })
-        .catch(() => {});
-      return;
-    }
-
     if (placeType) {
       startCompose(placeType, { lat, lng });
     }
@@ -1047,7 +659,6 @@ export default function MapScreen() {
       {
         text: 'Tap the map',
         onPress: () => {
-          setPlanningRoute(false);
           setPlaceType(null);
           setRallyPendingMinutes(minutes);
         },
@@ -1533,15 +1144,6 @@ export default function MapScreen() {
 
   return (
     <View style={styles.root}>
-      <NameTripModal
-        visible={planNameModal != null}
-        title="Name this route"
-        message={planNameModal ? planNameModal.summary : undefined}
-        initialName={planNameModal?.defaultName ?? ''}
-        confirmLabel="Continue"
-        onCancel={() => setPlanNameModal(null)}
-        onConfirm={confirmPlanName}
-      />
       <PartyMap
         self={mapSelf}
         buddies={buddies}
@@ -1550,40 +1152,29 @@ export default function MapScreen() {
         trails={trails}
         gpxTracks={gpxTracks}
         activeGpxTrackId={navTrackId}
-        draftRoute={planningRoute ? planWaypoints : undefined}
-        selectedDraftIndex={planningRoute ? planSelectedIndex : null}
-        onPressDraftWaypoint={
-          planningRoute
-            ? (index) => setPlanSelectedIndex((cur) => (cur === index ? null : index))
-            : undefined
-        }
-        lockCamera={planningRoute}
         followSelf={followSelfNow}
         followHeading={followHeading}
         onUserPan={onUserPan}
         focusUserId={
-          planningRoute || rallyFocus || followSelfNow ? null : mapFocusUserId
+          rallyFocus || followSelfNow ? null : mapFocusUserId
         }
         focusNonce={
-          planningRoute
-            ? null
-            : rallyFocus
-              ? rallyFocus.nonce
-              : mapFocusNonce
+          rallyFocus
+            ? rallyFocus.nonce
+            : mapFocusNonce
         }
-        focusCoord={planningRoute ? null : rallyFocus}
-        sosUserId={planningRoute ? null : activeSos?.userId ?? null}
+        focusCoord={rallyFocus}
+        sosUserId={activeSos?.userId ?? null}
         selfAvatarUrl={membership?.avatarUrl}
         selfDisplayName={membership?.displayName}
         onPressBuddy={openBuddy}
         onPressMarker={onPressMarker}
         onPressCommunityMarker={onPressCommunityMarker}
         onPressMap={
-          rallyPendingMinutes !== undefined || planningRoute || placeType
+          rallyPendingMinutes !== undefined || placeType
             ? onPressMap
             : undefined
         }
-        snapDraftTaps={planningRoute && snapToPaths}
         style={StyleSheet.absoluteFill}
         size={tiled ? undefined : 360}
       />
@@ -1831,168 +1422,7 @@ export default function MapScreen() {
           <MapMarkerToast onOpen={onPressMarker} />
         </View>
 
-        {planningRoute ? (
-          <View
-            pointerEvents="box-none"
-            style={[
-              styles.planDock,
-              { paddingBottom: insets.bottom + space.md },
-            ]}
-          >
-            <ScrollView
-              style={{ maxHeight: Math.min(windowHeight * 0.42, windowHeight - 200) }}
-              contentContainerStyle={styles.planBannerScroll}
-              keyboardShouldPersistTaps="handled"
-              nestedScrollEnabled
-              showsVerticalScrollIndicator
-            >
-              <View style={[styles.placeBanner, styles.chipOk]}>
-                <View style={styles.planBannerHead}>
-                  <Text style={[styles.placeBannerText, styles.planBannerText]}>
-                    {[
-                      planSelectedIndex != null
-                        ? `Waypoint ${planSelectedIndex + 1}`
-                        : 'Plan route',
-                      `${planWaypoints.length} pts`,
-                      planDistanceM > 0 ? formatTripDistance(planDistanceM) : null,
-                      planElevLabel ?? (planElevLoading ? 'elev…' : null),
-                      planSnapping ? 'snapping…' : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="How to plan a route"
-                    onPress={() =>
-                      showDialog(
-                        'Plan route',
-                        [
-                          'Tap the map to add a waypoint. Tap a pin to select it, then tap the map to move it or use Delete.',
-                          'Shape: reverse direction, double back the same way, or close a loop to the start.',
-                          snapToPaths
-                            ? 'Snap is on: taps land on nearby paths. Turn Snap off for exact placement. Refit rematches the whole line.'
-                            : 'Freehand: taps land where you tap. Turn Snap on to follow paths.',
-                        ].join('\n\n')
-                      )
-                    }
-                    hitSlop={8}
-                    style={({ pressed }) => [
-                      styles.planHelpBtn,
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <Ionicons name="help-circle-outline" size={20} color={colors.textSoft} />
-                  </Pressable>
-                </View>
-                {planElevProfile.length > 1 ? (
-                  <View
-                    style={styles.planChart}
-                    onLayout={(e) => setPlanChartWidth(e.nativeEvent.layout.width)}
-                  >
-                    {planChartWidth > 0 ? (
-                      <ElevationChart
-                        planned={planElevProfile}
-                        width={planChartWidth}
-                        height={52}
-                      />
-                    ) : null}
-                  </View>
-                ) : null}
-                <View style={styles.placeActions}>
-                  {planSelectedIndex != null ? (
-                    <>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={deleteSelectedPlanWaypoint}
-                        disabled={planSnapping}
-                        style={[styles.placeAction, planSnapping && styles.fabDisabled]}
-                      >
-                        <Text style={styles.placeActionText}>Delete</Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => setPlanSelectedIndex(null)}
-                        style={styles.placeAction}
-                      >
-                        <Text style={styles.placeActionText}>Done</Text>
-                      </Pressable>
-                    </>
-                  ) : (
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={undoPlanWaypoint}
-                      disabled={planWaypoints.length === 0 || planSnapping}
-                      style={[
-                        styles.placeAction,
-                        (planWaypoints.length === 0 || planSnapping) && styles.fabDisabled,
-                      ]}
-                    >
-                      <Text style={styles.placeActionText}>Undo</Text>
-                    </Pressable>
-                  )}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: snapToPaths }}
-                    accessibilityLabel={snapToPaths ? 'Snap to paths on' : 'Snap to paths off'}
-                    onPress={togglePlanSnapToPaths}
-                    disabled={planSnapping}
-                    style={[
-                      styles.placeAction,
-                      snapToPaths && styles.fabNavActive,
-                      planSnapping && styles.fabDisabled,
-                    ]}
-                  >
-                    <Text style={styles.placeActionText}>{snapToPaths ? 'Snap on' : 'Free'}</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => void rematchPlanRoute()}
-                    disabled={planWaypoints.length < 2 || planSnapping}
-                    style={[
-                      styles.placeAction,
-                      (planWaypoints.length < 2 || planSnapping) && styles.fabDisabled,
-                    ]}
-                  >
-                    <Text style={styles.placeActionText}>Refit</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Shape route"
-                    onPress={openPlanShapeMenu}
-                    disabled={planWaypoints.length < 2 || planSnapping}
-                    style={[
-                      styles.placeAction,
-                      (planWaypoints.length < 2 || planSnapping) && styles.fabDisabled,
-                    ]}
-                  >
-                    <Text style={styles.placeActionText}>Shape</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={savePlanRoute}
-                    disabled={planWaypoints.length < 2 || planSnapping}
-                    style={[
-                      styles.placeAction,
-                      (planWaypoints.length < 2 || planSnapping) && styles.fabDisabled,
-                    ]}
-                  >
-                    <Text style={styles.placeActionText}>Save</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={cancelPlanRoute}
-                    style={styles.placeAction}
-                  >
-                    <Text style={styles.placeActionText}>Cancel</Text>
-                  </Pressable>
-                </View>
-              </View>
-            </ScrollView>
-          </View>
-        ) : null}
-
-        {!activeSos && onTrip && !planningRoute ? (
+        {!activeSos && onTrip ? (
           <View
             pointerEvents="box-none"
             style={[
@@ -2008,9 +1438,7 @@ export default function MapScreen() {
           pointerEvents="box-none"
           style={[
             styles.fabStack,
-            planningRoute
-              ? { top: space.sm }
-              : { bottom: insets.bottom + space.xl },
+            { bottom: insets.bottom + space.xl },
           ]}
         >
           {pickerOpen ? (
@@ -2033,7 +1461,7 @@ export default function MapScreen() {
             </View>
           ) : null}
 
-          {!following && !planningRoute ? (
+          {!following ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={navTrackId ? 'Stop following the route' : 'Follow a route'}
@@ -2085,7 +1513,7 @@ export default function MapScreen() {
             <Text style={styles.fabCaption}>More</Text>
           </Pressable>
 
-          {!following && !planningRoute ? (
+          {!following ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={pickerOpen ? 'Close marker menu' : 'Add marker'}
@@ -2095,9 +1523,6 @@ export default function MapScreen() {
                 setComposeAt(null);
                 return;
               }
-              setPlanningRoute(false);
-              setPlanWaypoints([]);
-              setPlanSelectedIndex(null);
               setPlaceType(null);
               setComposeAt(null);
               setPickerOpen(true);
@@ -2206,29 +1631,7 @@ const styles = StyleSheet.create({
     gap: space.sm,
     alignItems: 'center',
   },
-  planDock: {
-    position: 'absolute',
-    left: space.md,
-    right: space.md,
-    bottom: 0,
-    alignItems: 'center',
-  },
-  planBannerScroll: { flexGrow: 0, alignItems: 'center' },
   placeBannerText: { color: colors.text, ...type.label, textAlign: 'center' },
-  planBannerHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'stretch',
-    gap: space.xs,
-  },
-  planBannerText: { flex: 1, textAlign: 'left' },
-  planHelpBtn: {
-    width: 28,
-    height: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  planChart: { alignSelf: 'stretch', minHeight: 52 },
   placeActions: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, justifyContent: 'center' },
   placeAction: {
     paddingHorizontal: space.md,
