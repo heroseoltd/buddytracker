@@ -56,7 +56,7 @@ export function PhotoLightbox({
             hitSlop={12}
             style={({ pressed }) => [styles.closeBtn, pressed && styles.pressed]}
           >
-            <Ionicons name="close" size={28} color={colors.text} />
+            <Ionicons name="close" size={28} color="#FFFFFF" />
           </Pressable>
         </View>
 
@@ -110,8 +110,8 @@ const styles = StyleSheet.create({
     gap: space.md,
   },
   topText: { flex: 1, gap: 4 },
-  title: { color: colors.text, ...type.heading },
-  caption: { color: colors.textSoft, ...type.body },
+  title: { color: '#FFFFFF', ...type.heading },
+  caption: { color: 'rgba(255,255,255,0.8)', ...type.body },
   closeBtn: {
     width: 44,
     height: 44,
@@ -135,7 +135,7 @@ const styles = StyleSheet.create({
     borderColor: colors.line,
   },
   actionDanger: { backgroundColor: colors.dangerSoft, borderColor: colors.danger },
-  actionText: { color: colors.text, ...type.label },
+  actionText: { color: '#FFFFFF', ...type.label },
   actionDangerText: { color: colors.danger },
   pressed: { opacity: 0.75 },
 });

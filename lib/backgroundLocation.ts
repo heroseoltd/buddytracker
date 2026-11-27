@@ -106,14 +106,25 @@ export async function startBackgroundLocation(): Promise<BackgroundStartResult> 
     // to it, so: check quietly, and ask at most once per run, after saying why.
     const have = await Location.getBackgroundPermissionsAsync();
     if (have.status !== 'granted') {
-      if (askedForBackgroundThisRun) return { ok: false, reason: 'background_denied' };
-      askedForBackgroundThisRun = true;
-      if (!(await explainBackgroundLocation())) {
-        return { ok: false, reason: 'background_denied' };
+      if (!askedForBackgroundThisRun) {
+        askedForBackgroundThisRun = true;
+        // Ask on the side. Waiting here would hold up the caller, which starts
+        // the on-screen GPS watch next: nobody's pin should freeze because a
+        // question is still on screen.
+        void (async () => {
+          try {
+            if (!(await explainBackgroundLocation())) return;
+            // Throws on Android if ACCESS_BACKGROUND_LOCATION is missing from the manifest.
+            const bg = await Location.requestBackgroundPermissionsAsync();
+            if (bg.status !== 'granted') return;
+            const { resumeLocationTracking } = await import('@/lib/location');
+            await resumeLocationTracking();
+          } catch (e) {
+            console.warn('background location request failed', e);
+          }
+        })();
       }
-      // Throws on Android if ACCESS_BACKGROUND_LOCATION is missing from the manifest.
-      const bg = await Location.requestBackgroundPermissionsAsync();
-      if (bg.status !== 'granted') return { ok: false, reason: 'background_denied' };
+      return { ok: false, reason: 'background_denied' };
     }
 
     await startBarometer();

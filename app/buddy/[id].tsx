@@ -173,7 +173,7 @@ const styles = StyleSheet.create({
   detailLabel: { color: colors.textSoft, ...type.label },
   detailValue: { color: colors.text, ...type.body },
   staleBanner: {
-    backgroundColor: '#2A2110',
+    backgroundColor: colors.warnSoft,
     borderWidth: 1,
     borderColor: colors.warn,
     borderRadius: radius.md,

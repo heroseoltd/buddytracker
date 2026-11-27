@@ -149,7 +149,7 @@ function Sheet({ dialog }: { dialog: DialogRequest }) {
 const styles = StyleSheet.create({
   cardBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: 'rgba(18,39,42,0.45)',
     justifyContent: 'center',
     padding: space.xl,
   },
@@ -157,7 +157,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     width: '100%',
     maxWidth: 420,
-    backgroundColor: colors.surfaceRaised,
+    backgroundColor: colors.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.line,
@@ -188,7 +188,7 @@ const styles = StyleSheet.create({
 
   sheetBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: 'rgba(18,39,42,0.45)',
     justifyContent: 'flex-end',
   },
   sheet: {

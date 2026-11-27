@@ -13,7 +13,7 @@ const config: ExpoConfig = {
   orientation: 'portrait',
   icon: './assets/images/icon.png',
   scheme: 'buddytracker',
-  userInterfaceStyle: 'dark',
+  userInterfaceStyle: 'light',
   ios: {
     supportsTablet: false,
     bundleIdentifier: 'uk.co.heroseo.buddytracker',
@@ -82,7 +82,7 @@ const config: ExpoConfig = {
     [
       'expo-splash-screen',
       {
-        backgroundColor: '#0B0F14',
+        backgroundColor: '#F4F8F7',
         image: './assets/images/splash-icon.png',
         imageWidth: 96,
       },

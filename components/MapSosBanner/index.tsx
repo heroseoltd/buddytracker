@@ -113,9 +113,9 @@ const styles = StyleSheet.create({
   wrap: {
     alignSelf: 'stretch',
     maxWidth: 400,
-    backgroundColor: 'rgba(90, 12, 18, 0.96)',
+    backgroundColor: colors.danger,
     borderWidth: 2,
-    borderColor: colors.danger,
+    borderColor: '#FFFFFF',
     borderRadius: radius.lg,
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
@@ -123,14 +123,14 @@ const styles = StyleSheet.create({
   },
   header: { gap: 2 },
   title: {
-    color: colors.danger,
+    color: '#FFFFFF',
     ...type.heading,
     textAlign: 'center',
     textTransform: 'uppercase',
     letterSpacing: 0.6,
   },
   sub: {
-    color: colors.text,
+    color: '#FFFFFF',
     ...type.caption,
     textAlign: 'center',
     opacity: 0.9,
@@ -152,10 +152,10 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.25)',
   },
   btnPrimary: {
-    backgroundColor: colors.danger,
-    borderColor: colors.danger,
+    backgroundColor: '#FFFFFF',
+    borderColor: '#FFFFFF',
   },
-  btnText: { color: colors.text, ...type.label },
-  btnPrimaryText: { color: '#fff', ...type.label },
+  btnText: { color: '#FFFFFF', ...type.label },
+  btnPrimaryText: { color: colors.danger, ...type.label },
   pressed: { opacity: 0.75 },
 });

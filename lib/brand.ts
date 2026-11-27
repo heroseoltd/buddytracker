@@ -13,9 +13,10 @@ export const APP_DISCLAIMER =
 
 /** Teal pin from the mark — use on marketing / home surfaces. */
 export const brandColors = {
-  teal: '#2DD4BF',
-  sky: '#5B9CFF',
+  teal: '#0E8A80',
+  sky: '#3B82F6',
   path: '#94A3B1',
-  night: '#0B0F14',
-  mist: '#121A22',
+  /** Page background on brand surfaces (the name predates the light theme). */
+  night: '#F4F8F7',
+  mist: '#E3F0EC',
 } as const;

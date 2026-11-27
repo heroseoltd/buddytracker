@@ -105,7 +105,7 @@ const styles = StyleSheet.create({
     paddingVertical: space.sm,
     minHeight: 48,
     borderRadius: radius.lg,
-    backgroundColor: 'rgba(27, 35, 44, 0.96)',
+    backgroundColor: 'rgba(255, 255, 255, 0.97)',
     borderWidth: 1,
     borderColor: colors.warn,
   },

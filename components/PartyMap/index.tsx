@@ -251,7 +251,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   alertWatch: {
-    backgroundColor: '#2A2110',
+    backgroundColor: colors.warnSoft,
     borderColor: colors.warn,
   },
   alertStorm: {

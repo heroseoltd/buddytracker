@@ -442,7 +442,7 @@ export const alertsPanelStyles = StyleSheet.create({
   callSub: { color: colors.textFaint, ...type.caption, lineHeight: 15 },
   callChevron: { color: colors.textFaint, fontSize: 22 },
   promptCard: {
-    backgroundColor: 'rgba(42,33,16,0.95)',
+    backgroundColor: colors.warnSoft,
     borderWidth: 2,
     borderColor: colors.warn,
     borderRadius: radius.lg,

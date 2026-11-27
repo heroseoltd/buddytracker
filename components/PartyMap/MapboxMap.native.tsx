@@ -24,6 +24,8 @@ import { NavPuck } from '@/components/PartyMap/NavPuck';
 import { InspectCameraPad } from '@/components/PartyMap/InspectCameraPad';
 import { distanceM } from '@/lib/bearing';
 import { initials } from '@/lib/format';
+import { memberStatusLabel } from '@/lib/memberStatus';
+import { PIN_RING_COLOR, pinLabel, pinRing } from '@/lib/pinLabel';
 import { getLastKnownFixSync } from '@/lib/lastKnownLocation';
 import { getMapboxToken } from '@/lib/mapbox';
 import { memberIndex } from '@/lib/mockData';
@@ -1110,36 +1112,56 @@ export function MapboxMap({
           const focused = focusUserId === userId;
           const inSos = sosUserId === userId;
           const avatar = buddy.membership.avatarUrl;
+          const person = {
+            name: buddy.membership.displayName,
+            distanceM: buddy.distanceM,
+            isStale: buddy.isStale,
+            ageMs: buddy.ageMs,
+            statusLabel: buddy.membership.status ? memberStatusLabel(buddy.membership.status) : null,
+          };
+          const ring = focused && !inSos ? colors.accent : PIN_RING_COLOR[pinRing(person, inSos)];
+          const label = pinLabel(person);
           return (
             <MarkerView
               key={userId}
               coordinate={[buddy.position.lng, buddy.position.lat]}
-              anchor={{ x: 0.5, y: 1 }}
+              anchor={{ x: 0.5, y: 0.5 }}
               allowOverlap
             >
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`${buddy.membership.displayName}, open details`}
+                accessibilityLabel={`${label}, open details`}
                 onPress={() => onPressBuddy?.(userId)}
-                style={[styles.pinWrap, buddy.isStale && styles.stale]}
+                style={styles.personWrap}
               >
-                {inSos ? <View style={styles.sosRing} /> : null}
-                {focused && !inSos ? <View style={[styles.focusRing, { borderColor: colour }]} /> : null}
-                {heading != null && !buddy.isStale ? (
-                  <View
-                    style={[
-                      styles.heading,
-                      { borderBottomColor: colour, transform: [{ rotate: `${heading}deg` }] },
-                    ]}
-                  />
-                ) : null}
-                <View style={[styles.pin, { backgroundColor: colour }, inSos && styles.pinSos]}>
+                {/* Same height as the label below, so the avatar sits on the position. */}
+                <View style={styles.personSpacer}>
+                  {heading != null && !buddy.isStale ? (
+                    <View
+                      style={[
+                        styles.personHeading,
+                        { borderBottomColor: colour, transform: [{ rotate: `${heading}deg` }] },
+                      ]}
+                    />
+                  ) : null}
+                </View>
+                <View
+                  style={[
+                    styles.person,
+                    { backgroundColor: colour, borderColor: ring },
+                    inSos && styles.personSos,
+                    buddy.isStale && styles.personStale,
+                  ]}
+                >
                   {avatar ? (
                     <Image source={{ uri: avatar }} style={styles.pinImage} resizeMode="cover" />
                   ) : (
-                    <Text style={styles.pinText}>{initials(buddy.membership.displayName)}</Text>
+                    <Text style={styles.personText}>{initials(buddy.membership.displayName)}</Text>
                   )}
                 </View>
+                <Text style={styles.personLabel} numberOfLines={1}>
+                  {label}
+                </Text>
               </Pressable>
             </MarkerView>
           );
@@ -1168,7 +1190,7 @@ export function MapboxMap({
                   style={[
                     styles.heading,
                     {
-                      borderBottomColor: colors.text,
+                      borderBottomColor: colors.accent,
                       transform: [
                         {
                           rotate: `${(((self.heading - (Number.isFinite(mapBearing) ? mapBearing : 0)) % 360) + 360) % 360}deg`,
@@ -1192,7 +1214,7 @@ export function MapboxMap({
                     resizeMode="cover"
                   />
                 ) : (
-                  <Text style={styles.pinText}>{initials(selfDisplayName ?? 'You')}</Text>
+                  <Text style={styles.selfText}>{initials(selfDisplayName ?? 'You')}</Text>
                 )}
               </View>
               {selfDisplayName ? (
@@ -1351,17 +1373,58 @@ const styles = StyleSheet.create({
     height: 28,
     borderRadius: 14,
     borderWidth: 2,
-    borderColor: colors.ground,
+    borderColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
   },
   selfPin: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    borderColor: colors.text,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 3,
+    borderColor: '#FFFFFF',
     backgroundColor: colors.accent,
+  },
+  selfText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  /** A person: spacer, avatar, label. The spacer keeps the avatar centred on their position. */
+  personWrap: { alignItems: 'center', minWidth: 48 },
+  personSpacer: { height: 20, justifyContent: 'flex-end', alignItems: 'center' },
+  personHeading: {
+    width: 0,
+    height: 0,
+    borderLeftWidth: 5,
+    borderRightWidth: 5,
+    borderBottomWidth: 8,
+    borderLeftColor: 'transparent',
+    borderRightColor: 'transparent',
+    marginBottom: 1,
+  },
+  person: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  personSos: { borderWidth: 4 },
+  personStale: { opacity: 0.6 },
+  personText: { color: '#12272A', fontSize: 13, fontWeight: '700' },
+  personLabel: {
+    marginTop: 2,
+    height: 18,
+    lineHeight: 18,
+    maxWidth: 140,
+    paddingHorizontal: 7,
+    borderRadius: 9,
+    overflow: 'hidden',
+    backgroundColor: '#FFFFFF',
+    color: colors.text,
+    fontSize: 11,
+    fontWeight: '600',
+    includeFontPadding: false,
   },
   pinText: { color: '#0B0F14', fontSize: 11, fontWeight: '700' },
   pinImage: { width: '100%', height: '100%' },
@@ -1373,11 +1436,17 @@ const styles = StyleSheet.create({
   },
   selfLabel: {
     marginTop: 2,
-    maxWidth: 72,
-    color: colors.text,
-    fontSize: 10,
+    maxWidth: 96,
+    paddingHorizontal: 7,
+    borderRadius: 9,
+    overflow: 'hidden',
+    backgroundColor: colors.accent,
+    color: '#FFFFFF',
+    fontSize: 11,
+    lineHeight: 18,
     fontWeight: '600',
     textAlign: 'center',
+    includeFontPadding: false,
   },
   draftDot: {
     width: 14,

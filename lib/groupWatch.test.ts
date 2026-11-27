@@ -38,6 +38,7 @@ describe('defaults', () => {
       moveRadiusM: 40,
       separatedM: 400,
       offRouteM: 150,
+      offRouteMaxM: 5000,
     });
     assert.deepEqual(EMPTY_WATCH_STATE, { anchors: {} });
   });
@@ -491,5 +492,30 @@ describe('describeGroupAlert', () => {
       describeGroupAlert({ userId: 's', kind: 'off_route', distanceM: 1234 }, 'Sam', true),
       'You are 1.2 km off the route'
     );
+  });
+});
+
+describe('group watch: a route that is nowhere near', () => {
+  it('does not warn about a route many kilometres away', async () => {
+    const { evaluateGroup, EMPTY_WATCH_STATE } = await import('./groupWatch.ts');
+    const route: [number, number][] = [
+      [-3.2, 54.45],
+      [-3.19, 54.46],
+    ];
+    const now = 1_000_000;
+    const near = evaluateGroup({
+      fixes: [{ userId: 'a', lat: 54.455, lng: -3.19, updatedAt: now }],
+      now,
+      state: EMPTY_WATCH_STATE,
+      route,
+    });
+    assert.ok(near.some((x) => x.kind === 'off_route'));
+    const far = evaluateGroup({
+      fixes: [{ userId: 'a', lat: 40.79, lng: 17.59, updatedAt: now }],
+      now,
+      state: EMPTY_WATCH_STATE,
+      route,
+    });
+    assert.equal(far.some((x) => x.kind === 'off_route'), false);
   });
 });

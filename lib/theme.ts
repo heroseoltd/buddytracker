@@ -1,26 +1,35 @@
 /**
- * Dark-only, deliberately. An app read at arm's length on a hillside in poor
- * light wants high contrast and no bright field; a light theme is a later
- * decision that needs a real screen outdoors to judge, not a guess indoors.
+ * "Daylight teal": a light theme, chosen so the screen reads in sun over a
+ * pale map. One accent (a deep teal, dark enough for white text on it), amber
+ * for "take a look", and red kept for SOS and destructive actions only.
+ *
+ * Light-only for now. Styles are built once from these constants, so a night
+ * mode that follows the phone means moving every screen to a theme hook first.
  */
 
 export const colors = {
-  ground: '#0B0F14',
-  surface: '#141A21',
-  surfaceRaised: '#1B232C',
-  line: '#26313C',
+  /** The page behind cards. */
+  ground: '#EEF3F2',
+  /** Cards, tiles and rows. */
+  surface: '#FFFFFF',
+  /** Panels and sheets that float over the map or the page. */
+  surfaceRaised: '#F7FAF9',
+  line: '#D3E0DD',
 
-  text: '#E8EDF2',
-  textSoft: '#94A3B1',
-  textFaint: '#63717F',
+  text: '#12272A',
+  textSoft: '#4F6669',
+  textFaint: '#70878A',
 
-  accent: '#3B82F6',
-  accentSoft: '#1E3A5F',
+  accent: '#0E8A80',
+  accentSoft: '#D5F0EC',
+  /** Text and icons on an accent fill. */
+  onAccent: '#FFFFFF',
 
-  ok: '#3FB950',
-  warn: '#D9A02B',
-  danger: '#E5484D',
-  dangerSoft: '#3A1518',
+  ok: '#2E8B4A',
+  warn: '#B4730E',
+  warnSoft: '#FCF1DC',
+  danger: '#D93A3A',
+  dangerSoft: '#FBE4E4',
 
   /** Member pin colours. Stable per user so a pin keeps its identity. */
   pins: ['#3B82F6', '#EC7C30', '#22B8A6', '#B57BEE', '#E5484D', '#6BA83F'],
@@ -31,10 +40,10 @@ export const colors = {
    * recorded "covered" trail is amber so it doesn't collide with the blue nav
    * puck.
    */
-  route: '#FF2BD6',
-  routeFollow: '#22C55E',
-  routeCasing: '#0B0F14',
-  routeIdle: '#C026D3',
+  route: '#C026D3',
+  routeFollow: '#0E8A80',
+  routeCasing: '#FFFFFF',
+  routeIdle: '#9B5DE5',
   trailSelf: '#F59E0B',
   /** OSM footpaths / tracks overlay — AllTrails-style coral. */
   osmPath: '#FC5A1B',

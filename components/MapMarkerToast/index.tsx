@@ -113,7 +113,7 @@ export function MapMarkerToast({ onOpen }: Props) {
 const styles = StyleSheet.create({
   toast: {
     alignSelf: 'stretch',
-    backgroundColor: 'rgba(20,26,33,0.96)',
+    backgroundColor: 'rgba(255,255,255,0.97)',
     borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.accentSoft,

@@ -7,6 +7,8 @@ import { InspectCameraPad } from '@/components/PartyMap/InspectCameraPad';
 
 import { initials } from '@/lib/format';
 import { getMapboxToken } from '@/lib/mapbox';
+import { memberStatusLabel } from '@/lib/memberStatus';
+import { PIN_RING_COLOR, pinLabel, pinRing } from '@/lib/pinLabel';
 import { memberIndex } from '@/lib/mockData';
 import {
   MAPBOX_DEM_URL,
@@ -351,6 +353,10 @@ function pinElement(opts: {
   focused?: boolean;
   sos?: boolean;
   avatarUrl?: string | null;
+  /** Name-and-distance line under the avatar. */
+  caption?: string;
+  /** Ring colour round the avatar (status at a glance). */
+  ring?: string;
   onClick?: () => void;
   puck?: boolean;
   mapBearing?: number;
@@ -387,7 +393,7 @@ function pinElement(opts: {
   if (opts.self) {
     const ring = document.createElement('div');
     ring.style.cssText =
-      'width:32px;height:32px;border-radius:16px;border:2px solid #E8EDF2;display:flex;align-items:center;justify-content:center;background:#3D8B6E;overflow:hidden;color:#0B0F14;font:700 11px/1 system-ui,sans-serif;';
+      'width:36px;height:36px;border-radius:18px;border:3px solid #FFFFFF;display:flex;align-items:center;justify-content:center;background:#0E8A80;overflow:hidden;color:#0B0F14;font:700 11px/1 system-ui,sans-serif;';
     if (opts.avatarUrl) {
       const img = document.createElement('img');
       img.src = opts.avatarUrl;
@@ -399,17 +405,24 @@ function pinElement(opts: {
     root.appendChild(ring);
   } else {
     const pin = document.createElement('div');
-    const border = opts.sos ? `3px solid ${colors.danger}` : '2px solid #0B0F14';
-    pin.style.cssText = `width:28px;height:28px;border-radius:14px;background:${opts.colour};border:${border};display:flex;align-items:center;justify-content:center;color:#0B0F14;font:700 11px/1 system-ui,sans-serif;overflow:hidden;`;
+    const border = opts.sos ? `4px solid ${colors.danger}` : `3px solid ${opts.ring ?? '#FFFFFF'}`;
+    pin.style.cssText = `box-sizing:border-box;width:38px;height:38px;border-radius:19px;background:${opts.colour};border:${border};display:flex;align-items:center;justify-content:center;color:#0B0F14;font:700 11px/1 system-ui,sans-serif;overflow:hidden;`;
     if (opts.avatarUrl) {
       const img = document.createElement('img');
       img.src = opts.avatarUrl;
-      img.style.cssText = 'width:28px;height:28px;object-fit:cover;';
+      img.style.cssText = 'width:100%;height:100%;object-fit:cover;';
       pin.appendChild(img);
     } else {
       pin.textContent = opts.label;
     }
     root.appendChild(pin);
+  }
+
+  if (opts.caption) {
+    const cap = document.createElement('div');
+    cap.textContent = opts.caption;
+    cap.style.cssText = `position:absolute;top:100%;left:50%;transform:translateX(-50%);margin-top:2px;white-space:nowrap;padding:0 7px;height:18px;line-height:18px;border-radius:9px;background:#FFFFFF;color:${colors.text};font:600 11px/18px system-ui,sans-serif;`;
+    root.appendChild(cap);
   }
 
   return root;
@@ -433,7 +446,7 @@ function markerElement(
 ): HTMLDivElement {
   const el = document.createElement('div');
   const colour = markerColors[type];
-  el.style.cssText = `width:26px;height:26px;border-radius:8px;background:${colour};border:2px solid #0B0F14;display:flex;align-items:center;justify-content:center;font:700 12px/1 system-ui,sans-serif;color:#0B0F14;cursor:pointer;overflow:hidden;background-size:cover;background-position:center;`;
+  el.style.cssText = `width:26px;height:26px;border-radius:8px;background:${colour};border:2px solid #FFFFFF;display:flex;align-items:center;justify-content:center;font:700 12px/1 system-ui,sans-serif;color:#0B0F14;cursor:pointer;overflow:hidden;background-size:cover;background-position:center;`;
   if (imageUrl) {
     el.style.backgroundImage = `url(${imageUrl})`;
     el.textContent = '';
@@ -1030,6 +1043,13 @@ export function MapboxMap({
       if (!buddy.position) continue;
       const colour = pinColor(memberIndex(buddy.membership.userId));
       const userId = buddy.membership.userId;
+      const person = {
+        name: buddy.membership.displayName,
+        distanceM: buddy.distanceM,
+        isStale: buddy.isStale,
+        ageMs: buddy.ageMs,
+        statusLabel: buddy.membership.status ? memberStatusLabel(buddy.membership.status) : null,
+      };
       markersRef.current.push(
         new mapboxgl.Marker({
           element: pinElement({
@@ -1040,6 +1060,8 @@ export function MapboxMap({
             focused: focusUserId === userId && sosUserId !== userId,
             sos: sosUserId === userId,
             avatarUrl: buddy.membership.avatarUrl,
+            caption: pinLabel(person),
+            ring: PIN_RING_COLOR[pinRing(person, sosUserId === userId)],
             onClick: () => onPressRef.current?.(userId),
           }),
           anchor: 'bottom',

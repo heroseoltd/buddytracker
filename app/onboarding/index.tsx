@@ -148,7 +148,7 @@ export default function OnboardingScreen() {
         }}
       />
       <LinearGradient
-        colors={[brandColors.night, brandColors.mist, '#0E1620', brandColors.night]}
+        colors={[brandColors.night, brandColors.mist, brandColors.night, brandColors.night]}
         locations={[0, 0.35, 0.7, 1]}
         start={{ x: 0.1, y: 0 }}
         end={{ x: 0.9, y: 1 }}
@@ -160,7 +160,7 @@ export default function OnboardingScreen() {
           <Path
             d="M -20 120 C 80 80, 120 200, 200 240 C 280 280, 320 220, 420 260"
             stroke={brandColors.teal}
-            strokeOpacity={0.1}
+            strokeOpacity={0.14}
             strokeWidth={28}
             fill="none"
             strokeLinecap="round"
@@ -363,7 +363,7 @@ function Tile({
       onPress={onPress}
       style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
     >
-      <Ionicons name={icon} size={22} color={colors.text} />
+      <Ionicons name={icon} size={22} color={colors.accent} />
       <Text style={styles.tileLabel}>{label}</Text>
       <Text style={styles.tileSub} numberOfLines={1}>
         {sub}

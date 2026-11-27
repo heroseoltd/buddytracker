@@ -91,7 +91,7 @@ export function NameTripModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.55)',
+    backgroundColor: 'rgba(18,39,42,0.45)',
     justifyContent: 'center',
     padding: space.xl,
   },
@@ -122,5 +122,5 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.4 },
   pressed: { opacity: 0.8 },
   cancelText: { color: colors.textSoft, ...type.label },
-  confirmText: { color: colors.text, ...type.label, fontWeight: '700' },
+  confirmText: { color: colors.onAccent, ...type.label, fontWeight: '700' },
 });

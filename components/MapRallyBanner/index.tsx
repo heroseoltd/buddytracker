@@ -57,7 +57,7 @@ const styles = StyleSheet.create({
   wrap: {
     alignSelf: 'stretch',
     maxWidth: 400,
-    backgroundColor: 'rgba(42, 33, 16, 0.96)',
+    backgroundColor: colors.warnSoft,
     borderWidth: 2,
     borderColor: colors.warn,
     borderRadius: radius.lg,
@@ -90,12 +90,12 @@ const styles = StyleSheet.create({
   btn: {
     borderRadius: radius.pill,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.35)',
+    borderColor: colors.line,
     paddingHorizontal: space.md,
     paddingVertical: space.sm,
     minHeight: 32,
     justifyContent: 'center',
-    backgroundColor: 'rgba(0,0,0,0.25)',
+    backgroundColor: colors.surface,
   },
   btnPrimary: {
     backgroundColor: colors.warn,

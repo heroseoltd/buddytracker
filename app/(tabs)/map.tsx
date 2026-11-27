@@ -1222,6 +1222,22 @@ export default function MapScreen() {
             />
           ) : null}
 
+          {/* In 3D the camera rides with you: your arrow stays put and the map
+              moves, which looks like "I am not moving" unless it is said. */}
+          {followSelfNow && !following && !activeSos ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="The map is following you. Tap to move the map freely."
+              onPress={() => setFollowCamera(false)}
+              style={({ pressed }) => [styles.followChip, pressed && styles.pressed]}
+            >
+              <Ionicons name="navigate" size={16} color={colors.onAccent} />
+              <Text style={styles.followChipText}>
+                Following you · the map moves, you stay in the middle
+              </Text>
+            </Pressable>
+          ) : null}
+
           {/* Quieter than an SOS, and hidden behind one. */}
           {!activeSos ? (
             <GroupWatchBanner
@@ -1619,7 +1635,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   chipOk: { backgroundColor: colors.accentSoft },
-  chipWarn: { backgroundColor: '#2A2110' },
+  chipWarn: { backgroundColor: colors.warnSoft },
+  followChip: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    minHeight: 36,
+    paddingHorizontal: space.md,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accent,
+  },
+  followChipText: { color: colors.onAccent, ...type.label },
   chipRally: { backgroundColor: colors.dangerSoft, borderWidth: 1, borderColor: colors.danger },
   chipText: { color: colors.text, ...type.caption, includeFontPadding: false },
   placeBanner: {

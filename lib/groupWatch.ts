@@ -28,6 +28,8 @@ export type WatchThresholds = {
   separatedM: number;
   /** Further than this from the shared route is "off route". */
   offRouteM: number;
+  /** Beyond this the route is treated as not the one being walked. Default 5 km. */
+  offRouteMaxM: number;
 };
 
 export const DEFAULT_WATCH_THRESHOLDS: WatchThresholds = {
@@ -38,6 +40,7 @@ export const DEFAULT_WATCH_THRESHOLDS: WatchThresholds = {
   moveRadiusM: 40,
   separatedM: 400,
   offRouteM: 150,
+  offRouteMaxM: 5000,
 };
 
 export type GroupAlertKind = 'no_signal' | 'separated' | 'off_route' | 'stopped';
@@ -220,7 +223,9 @@ export function evaluateGroup(input: {
   for (const member of fresh) {
     if (route) {
       const d = distanceToRouteM(member, route);
-      if (d > t.offRouteM) {
+      // Further than this and the route is simply not the one being walked
+      // (an old route left on the trip), not something to warn about.
+      if (d > t.offRouteM && d <= t.offRouteMaxM) {
         alerts.push({ userId: member.userId, kind: 'off_route', distanceM: Math.round(d) });
       }
     }

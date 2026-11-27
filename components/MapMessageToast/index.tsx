@@ -95,7 +95,7 @@ export function MapMessageToast() {
 const styles = StyleSheet.create({
   toast: {
     alignSelf: 'stretch',
-    backgroundColor: 'rgba(20,26,33,0.96)',
+    backgroundColor: 'rgba(255,255,255,0.97)',
     borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.line,
@@ -105,7 +105,7 @@ const styles = StyleSheet.create({
   },
   toastSos: {
     borderColor: colors.danger,
-    backgroundColor: 'rgba(42,18,24,0.96)',
+    backgroundColor: colors.dangerSoft,
   },
   title: { color: colors.accent, ...type.caption, textTransform: 'uppercase' },
   titleSos: { color: colors.danger },
